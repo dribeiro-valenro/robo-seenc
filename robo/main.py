@@ -207,8 +207,8 @@ def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fi
         pedidos = 0
         for ac in acoes:
             for ano, mes in meses:
-                s.solicitar_totalizador(url_exp, TOTALIZADORES[ac], MESES[mes - 1], ano)
-                pedidos += 1
+                # se precisou clicar 2 vezes, pode ter saído um cartão a mais: baixa todos (repetido não atrapalha)
+                pedidos += s.solicitar_totalizador(url_exp, TOTALIZADORES[ac], MESES[mes - 1], ano)
                 pausa(1, 2)
         arqs = s.baixar_novas(url_ativ, total, pedidos, 1, espera_max_s=300, pasta='totalizadores')
     except Bloqueio:

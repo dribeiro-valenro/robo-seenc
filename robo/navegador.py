@@ -344,7 +344,7 @@ class Seenc:
         return cards
 
     # ---------- totalizadores (Central de relatórios › Expedição): quem trabalhou em cada dia, de todos os usuários de uma vez ----------
-    def solicitar_totalizador(self, url_exp: str, titulo: str, mes: str, ano: int) -> None:
+    def solicitar_totalizador(self, url_exp: str, titulo: str, mes: str, ano: int) -> int:
         """Abre o cartão (ex.: "Separação por operador"), escolhe mês e ano e clica em Gerar relatório. O arquivo sai em Minhas atividades."""
         self.p.goto(url_exp, wait_until='domcontentloaded')
         self._esperar_rede()
@@ -371,17 +371,28 @@ class Seenc:
                 raise RuntimeError(f'[Totalizador] "{valor}" não está na lista de {rotulo}')
             self._clicar(op)
             pausa(0.4, 0.8)
-        gerar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_GERAR)))
-        if not gerar:
-            raise RuntimeError('[Totalizador] não achei o botão "Gerar relatório"')
-        self._clicar(gerar)
-        try:
-            self.p.get_by_text(rx(SEL.TEXTO_SUCESSO_TOT)).first.wait_for(timeout=30000)
-        except PwTimeout:
-            raise RuntimeError('[Totalizador] o Seenc não confirmou ("Relatório solicitado com sucesso" não apareceu)') from None
+        cliques = 0
+        for tentativa in (1, 2):   # às vezes o 1º clique em "Gerar relatório" não pega (a janela fica aberta, sem erro)
+            gerar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_GERAR)))
+            if not gerar:
+                if cliques:
+                    break   # a janela mudou: o pedido foi aceito
+                raise RuntimeError('[Totalizador] não achei o botão "Gerar relatório"')
+            try:
+                gerar.click(timeout=8000)
+            except PwTimeout:
+                self._clicar(gerar)
+            cliques += 1
+            try:
+                self.p.get_by_text(rx(SEL.TEXTO_SUCESSO_TOT)).first.wait_for(timeout=25000)
+                break
+            except PwTimeout:
+                if tentativa == 2:
+                    raise RuntimeError('[Totalizador] o Seenc não confirmou ("Relatório solicitado com sucesso" não apareceu)') from None
         fechar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_FECHAR)))
         if fechar:
             self._clicar(fechar)
+        return cliques
 
     def acoes_do_seenc(self) -> list[str]:
         """Opções do campo Ação (na tela já aberta)."""

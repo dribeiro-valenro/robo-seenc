@@ -22,7 +22,7 @@ class Portal:
             raise ErroPortal('Faltam PORTAL_API_URL e/ou PORTAL_ROBO_SECRET nos Secrets do GitHub')
         self.url = url.rstrip('/')
         self.s = requests.Session()
-        self.s.headers.update({'x-robo-secret': segredo, 'content-type': 'application/json'})
+        self.s.headers.update({'x-robo-secret': segredo.strip(), 'content-type': 'application/json'})
         if chave_publica:   # o gateway do Supabase pede a chave pública (anon/publishable) em toda chamada
             self.s.headers.update({'apikey': chave_publica, 'authorization': f'Bearer {chave_publica}'})
 
