@@ -119,6 +119,19 @@ class Seenc:
                 return loc.nth(i)
         return None
 
+    def _campo(self, rotulo: str) -> Locator | None:
+        """Campo de filtro do Seenc: o rótulo é uma etiqueta dentro do campo ("Ação:", "Período:"), não um <label>."""
+        xp = f'xpath=//span[normalize-space(.)="{rotulo}:"]/ancestor::div[.//input][1]//input'
+        return (self._visivel(self.p.locator(xp)) or self._visivel(self.p.get_by_label(rotulo, exact=True))
+                or self._visivel(self.p.get_by_role('combobox', name=rotulo)) or self._visivel(self.p.get_by_placeholder(rotulo, exact=True)))
+
+    @staticmethod
+    def _valor(campo: Locator) -> str:
+        try:
+            return (campo.input_value() or '').strip()
+        except Exception:   # não é <input>: usa o texto
+            return (campo.inner_text() or '').strip()
+
     def _opcao(self, valor: str) -> Locator | None:
         """Item da lista que abriu (Autocomplete e Select do Material UI usam role=option; menus, menuitem)."""
         exato = re.compile(r'^\W*' + re.escape(valor) + r'\W*$', re.I)
@@ -130,9 +143,11 @@ class Seenc:
 
     def escolher_usuario(self, nome: str) -> None:
         """Autocomplete "Usuário": limpa, digita o nome e escolhe na lista. O campo vem preenchido com o último usado."""
-        campo = self._visivel(self.p.get_by_label(SEL.ROTULO_USUARIO, exact=True)) or self._visivel(self.p.get_by_role('combobox', name=SEL.ROTULO_USUARIO))
+        campo = self._campo(SEL.ROTULO_USUARIO)
         if not campo:
             raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_USUARIO}"')
+        if self._valor(campo).lower() == nome.lower():
+            return
         campo.click()
         campo.press('Control+A')
         campo.press('Backspace')
@@ -145,10 +160,10 @@ class Seenc:
 
     def escolher_acao(self, acao: str) -> None:
         """Select "Ação": abre a lista e escolhe."""
-        campo = self._visivel(self.p.get_by_role('combobox', name=re.compile(SEL.ROTULO_ACAO, re.I))) or self._visivel(self.p.get_by_label(SEL.ROTULO_ACAO, exact=True))
+        campo = self._campo(SEL.ROTULO_ACAO)
         if not campo:
             raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_ACAO}"')
-        if acao.lower() in (campo.inner_text() or '').lower():
+        if self._valor(campo).lower() == acao.lower():
             return
         campo.click()
         pausa(0.6, 1.2)
@@ -161,7 +176,7 @@ class Seenc:
     def escolher_periodo(self, periodo: str) -> None:
         """Campo "Período" (só leitura): abre o painel, clica no período pronto e em Confirmar."""
         texto = SEL.PERIODOS[periodo]
-        campo = self._visivel(self.p.get_by_label(SEL.ROTULO_PERIODO, exact=True)) or self._visivel(self.p.get_by_role('textbox', name=SEL.ROTULO_PERIODO))
+        campo = self._campo(SEL.ROTULO_PERIODO)
         if not campo:
             raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_PERIODO}"')
         campo.click()
@@ -190,11 +205,22 @@ class Seenc:
         bt = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_FILTRAR)))
         if bt:
             bt.click()
+        time.sleep(1)
         self._esperar_rede()
-        pausa(1.5, 2.5)
-        if self.p.get_by_text(rx(SEL.TEXTO_VAZIO)).count():
-            return 'vazio'
-        self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first.click()
+        exportar = self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first
+        fim, vazio_seguidos = time.time() + 30, 0
+        while True:   # o Seenc só habilita "Exportar planilha" quando o filtro trouxe linhas
+            carregando = self.p.locator('.MuiBackdrop-root:visible [role="progressbar"]').count()
+            if not carregando and exportar.is_enabled():
+                break
+            vazio_seguidos = vazio_seguidos + 1 if (not carregando and self.p.get_by_text(rx(SEL.TEXTO_VAZIO)).count()) else 0
+            if vazio_seguidos >= 3:   # 3 s seguidos sem linhas: não é o resultado antigo piscando na tela
+                return 'vazio'
+            if time.time() > fim:
+                raise RuntimeError('O filtro não terminou em 30 s (nem linhas, nem "nenhuma … encontrada")')
+            time.sleep(1)
+        pausa(0.8, 1.5)
+        exportar.click()
         pausa(0.8, 1.5)
         dlg = self.p.get_by_role('dialog')
         todos = dlg.get_by_label(rx(SEL.OPCAO_TODOS))
@@ -274,17 +300,17 @@ class Seenc:
 
     def _cards(self) -> list[Locator]:
         """Cartões de Minhas atividades, do mais novo para o mais antigo (um por barra de progresso)."""
-        barras = self.p.get_by_role('progressbar')
+        barras = self.p.locator('[role="progressbar"][aria-valuenow]')
         cards = []
         for i in range(barras.count()):
-            c = barras.nth(i).locator('xpath=ancestor::*[count(.//*[@role="progressbar"]) = 1][last()]')
+            c = barras.nth(i).locator('xpath=ancestor::*[count(.//*[@role="progressbar"][@aria-valuenow]) = 1][last()]')
             if c.count():
                 cards.append(c.first)
         return cards
 
     def acoes_do_seenc(self) -> list[str]:
         """Opções do campo Ação (na tela já aberta)."""
-        campo = self._visivel(self.p.get_by_role('combobox', name=re.compile(SEL.ROTULO_ACAO, re.I))) or self._visivel(self.p.get_by_label(SEL.ROTULO_ACAO, exact=True))
+        campo = self._campo(SEL.ROTULO_ACAO)
         if not campo:
             return []
         campo.click()
@@ -300,7 +326,7 @@ class Seenc:
         """Nomes que a lista do campo Usuário oferece (para avisar de gente nova que não está no usuarios.csv)."""
         self.p.goto(url_acoes, wait_until='domcontentloaded')
         self._esperar_rede()
-        campo = self._visivel(self.p.get_by_label(SEL.ROTULO_USUARIO, exact=True)) or self._visivel(self.p.get_by_role('combobox', name=SEL.ROTULO_USUARIO))
+        campo = self._campo(SEL.ROTULO_USUARIO)
         if not campo:
             return []
         campo.click()
