@@ -55,6 +55,7 @@ class Seenc:
 
     # ---------- login ----------
     def login(self, url: str, usuario: str, senha: str) -> None:
+        usuario, senha = (usuario or '').strip(), (senha or '').strip('\r\n')   # Secret colado com quebra de linha no fim
         if not usuario or not senha:
             raise Bloqueio('Faltam SEENC_USUARIO e/ou SEENC_SENHA nos Secrets do GitHub')
         self.p.goto(url, wait_until='domcontentloaded')
@@ -64,27 +65,51 @@ class Seenc:
         if not senha_in.count():
             self.log('Tela de login não apareceu (sessão já aberta?). Seguindo.')
             return
-        user_in = self.p.get_by_label(rx(SEL.LOGIN_USUARIO)).first
-        if not user_in.count():
-            user_in = self.p.get_by_placeholder(rx(SEL.LOGIN_USUARIO)).first
-        if not user_in.count():
-            user_in = self.p.locator('input[type="email"], input[type="text"]').first
-        user_in.fill(usuario)
+        # campo de usuário: o 1º campo de texto/e-mail visível da tela de login (não depende do rótulo)
+        user_in = None
+        for c in self.p.locator('input:not([type="password"]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"])').all():
+            if c.is_visible() and c.is_editable():
+                user_in = c
+                break
+        if user_in is None:
+            self.foto('login_sem_campo_usuario')
+            raise Bloqueio('Não achei o campo de usuário na tela de login. Veja saida/erros/login_sem_campo_usuario.png')
+        user_in.click()
+        user_in.fill('')
+        user_in.type(usuario, delay=40)      # digita como pessoa (alguns formulários ignoram o fill)
         pausa(0.5, 1.2)
-        senha_in.fill(senha)
+        senha_in.click()
+        senha_in.fill('')
+        senha_in.type(senha, delay=40)
         pausa(0.5, 1.2)
-        bt = self.p.get_by_role('button', name=rx(SEL.LOGIN_BOTAO)).first
-        bt.click() if bt.count() else senha_in.press('Enter')
+        url_antes = self.p.url
+        bt = self._visivel(self.p.get_by_role('button', name=rx(SEL.LOGIN_BOTAO))) or self._visivel(self.p.locator('button[type="submit"]'))
+        bt.click() if bt else senha_in.press('Enter')
+        # o Seenc troca de tela sem recarregar: espera até 30 s o campo de senha sumir ou o endereço mudar
+        fim = time.time() + 30
+        while time.time() < fim:
+            pw = self.p.locator('input[type="password"]')
+            if self.p.url != url_antes or not pw.count() or not pw.first.is_visible():
+                break
+            time.sleep(1)
         try:
-            self.p.wait_for_load_state('networkidle', timeout=30000)
+            self.p.wait_for_load_state('networkidle', timeout=15000)
         except PwTimeout:
             pass
         self.checar_bloqueios()
-        if self.p.locator('input[type="password"]').count() and self.p.locator('input[type="password"]').first.is_visible():
-            self.foto('login_recusado')
-            raise Bloqueio('O Seenc não aceitou o login (usuário/senha?) ou pediu um código (2FA). Veja saida/erros/login_recusado.png')
         if self.p.get_by_text(rx(r'c[oó]digo de verifica|autentica[cç][aã]o em duas|token enviado')).count():
             raise Bloqueio('O login do Seenc pediu 2FA. Não vamos contornar.')
+        pw = self.p.locator('input[type="password"]')
+        if pw.count() and pw.first.is_visible():
+            self.foto('login_recusado')
+            aviso = ''
+            for loc in (self.p.get_by_role('alert'), self.p.locator('.MuiFormHelperText-root, .Mui-error, [class*="error"], [class*="Error"]')):
+                txt = ' '.join(t.strip() for t in loc.all_inner_texts() if t.strip())
+                if txt:
+                    aviso = txt[:200]
+                    break
+            raise Bloqueio('O Seenc não aceitou o login' + (f': "{aviso}"' if aviso else ' (nenhuma mensagem na tela)') +
+                           f'. Usuário usado: {len(usuario)} caracteres, senha: {len(senha)} caracteres. Veja saida/erros/login_recusado.png')
         self.log('Login ok.')
 
     # ---------- campos da tela (Material UI) ----------
