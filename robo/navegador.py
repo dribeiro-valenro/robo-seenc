@@ -19,6 +19,10 @@ from playwright.sync_api import Locator, Page, TimeoutError as PwTimeout
 from . import seletores as SEL
 
 
+class SemExportar(Exception):
+    """A tela tem linhas, mas o Seenc não oferece "Exportar planilha" para esta ação."""
+
+
 class Bloqueio(Exception):
     """Algo que o robô não deve contornar (captcha, 2FA, desafio do Cloudflare, login recusado)."""
 
@@ -122,7 +126,8 @@ class Seenc:
     def _campo(self, rotulo: str) -> Locator | None:
         """Campo de filtro do Seenc: o rótulo é uma etiqueta dentro do campo ("Ação:", "Período:"), não um <label>."""
         # aceita "* Mês:" (campo obrigatório) e etiquetas em span, p, label…
-        xp = f'xpath=//*[not(*)][normalize-space(translate(., "*", ""))="{rotulo}:"]/ancestor::div[.//input][1]//input'
+        # (o "*" vem num span próprio dentro da etiqueta: <span><span>*</span>Mês:</span>)
+        xp = f'xpath=//*[self::span or self::label or self::p][normalize-space(translate(., "*", ""))="{rotulo}:"]/ancestor::div[.//input][1]//input'
         return (self._visivel(self.p.locator(xp)) or self._visivel(self.p.get_by_label(rotulo, exact=True))
                 or self._visivel(self.p.get_by_role('combobox', name=rotulo)) or self._visivel(self.p.get_by_placeholder(rotulo, exact=True)))
 
@@ -231,7 +236,7 @@ class Seenc:
         time.sleep(1)
         self._esperar_rede()
         exportar = self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first
-        fim, vazio_seguidos = time.time() + 30, 0
+        fim, vazio_seguidos, sem_botao = time.time() + 30, 0, 0
         while True:   # o Seenc só habilita "Exportar planilha" quando o filtro trouxe linhas
             carregando = self.p.locator('.MuiBackdrop-root:visible [role="progressbar"]').count()
             # em algumas ações (ex.: Movimentações) o botão some quando não há linhas, em vez de ficar desabilitado
@@ -240,6 +245,11 @@ class Seenc:
             vazio_seguidos = vazio_seguidos + 1 if (not carregando and self.p.get_by_text(rx(SEL.TEXTO_VAZIO)).count()) else 0
             if vazio_seguidos >= 3:   # 3 s seguidos sem linhas: não é o resultado antigo piscando na tela
                 return 'vazio'
+            # tem linhas ("1 - 5 de 5") e nenhum botão de exportar: esta ação não exporta pela tela
+            m = re.search(SEL.TEXTO_TOTAL, self.p.locator('body').inner_text()) if not carregando and not exportar.count() else None
+            sem_botao = sem_botao + 1 if (m and int(m.group(1)) > 0) else 0
+            if sem_botao >= 4:
+                raise SemExportar('o Seenc mostra as linhas, mas não tem o botão "Exportar planilha" nesta ação')
             if time.time() > fim:
                 raise RuntimeError('O filtro não terminou em 30 s (nem linhas, nem "nenhuma … encontrada")')
             time.sleep(1)
@@ -340,7 +350,9 @@ class Seenc:
         self._esperar_rede()
         self.checar_bloqueios()
         bt_txt = 'contains(normalize-space(.), "Mês e ano")'
-        bt = self._visivel(self.p.locator(f'xpath=//*[normalize-space(.)="{titulo}"]/ancestor::*[.//button[{bt_txt}]][1]//button[{bt_txt}]'))
+        # o cartão inteiro é um botão com o título e "Mês e ano" dentro
+        bt = (self._visivel(self.p.locator(f'xpath=//button[.//*[normalize-space(.)="{titulo}"] and {bt_txt}]'))
+              or self._visivel(self.p.locator(f'xpath=//*[normalize-space(.)="{titulo}"]/ancestor::*[.//button[{bt_txt}]][1]//button[{bt_txt}]')))
         if not bt:
             raise RuntimeError(f'[Totalizador] não achei o cartão "{titulo}" com o botão "Mês e ano"')
         self._clicar(bt)

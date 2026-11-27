@@ -94,7 +94,7 @@ def tipo_pelo_cabecalho(cab: list[str]) -> str:
     regras = [
         (r'separad[oa] por|separacao iniciada', 'separacao'),
         (r'conferid[oa] por|conferencia iniciada', 'conferencia'),
-        (r'inventariad[oa] por|inventario', 'inventario'),
+        (r'inventariad[oa] por|inventario|contad[oa] por', 'inventario'),
         (r'movimentad[oa] por|movimentacao', 'movimentacao'),
         (r'alocad[oa] por|guardad[oa] por|enderecad[oa] por|alocacao', 'alocacao'),
         (r'recebid[oa] por|recebimento', 'recebimento'),
@@ -129,7 +129,8 @@ def ler_relatorio(caminho: Path, loja_padrao: str = '', loja_fixa: str = '') -> 
 
     tempos = [i for i in range(len(cab)) if re.match(r'^\d{2}/\d{2}/\d{4}', amostra(i)) and not re.search(r'venda|pedido|nascimento|validade|fabricac', cab[i])]
     C = {
-        'op': achar(r'( por|^usuario|^operador|^responsavel|^colaborador)$'), 'pedido': achar(r'^pedido$|^numero do pedido$'),
+        # inventário: tem "Criado por", "Cancelado por", "Ação por"... quem contou é o "Contado por"
+        'op': next((i for i in [achar(r'^contad[oa] por$|^inventariad[oa] por$')] if i >= 0), achar(r'( por|^usuario|^operador|^responsavel|^colaborador)$')), 'pedido': achar(r'^pedido$|^numero do pedido$'),
         'mkt': achar(r'^pedido no marketplace$'), 'venda': achar(r'^data da venda$'), 'status': achar(r'^status|^situacao'),
         'conta': achar(r'^conta'), 'canal': achar(r'^canal$'), 'forma': achar(r'^forma de entrega$'), 'perfil': achar(r'^perfil'),
         'motivo': achar(r'^motivo'), 'sku': achar(r'sku'), 'gtin': achar(r'gtin|^ean'), 'produto': achar(r'^produto|^descricao'),
@@ -138,7 +139,9 @@ def ler_relatorio(caminho: Path, loja_padrao: str = '', loja_fixa: str = '') -> 
     }
     C['ini'] = next((i for i in tempos if 'inici' in cab[i]), -1)
     C['fim'] = next((i for i in tempos if re.search(r'finaliz|termin|conclu', cab[i])), -1)
-    C['feito'] = next((i for i in tempos if re.search(r' em$', cab[i]) and i not in (C['ini'], C['fim'])),
+    C['feito'] = next((i for i in tempos if re.search(r'^contad[oa] em$|^inventariad[oa] em$', cab[i])), None)
+    if C['feito'] is None:
+        C['feito'] = next((i for i in tempos if re.search(r' em$', cab[i]) and i not in (C['ini'], C['fim'])),
                       next((i for i in tempos if i not in (C['ini'], C['fim'])), -1))
     qtds = [i for i in range(len(cab)) if re.match(r'^(quantidade|qtd|qtde)', cab[i]) and i not in (C['qsol'], C['qend'])]
     C['qtd'] = next((i for i in qtds if re.search(r'separad|movimentad|contad|conferid|alocad|recebid|expedid|inventariad', cab[i])), qtds[-1] if qtds else -1)

@@ -31,6 +31,8 @@ RAIZ = Path(__file__).resolve().parent.parent
 SAIDA = RAIZ / 'saida'
 # as ações da lista do Seenc; "Todas" no usuarios.csv vira esta lista
 ACOES_SEENC = ['Separações', 'Movimentações', 'Alocações', 'Inventários', 'Conferência para expedição']
+# o Seenc não tem "Exportar planilha" para Movimentações em Ações de usuários (confirmado em 27/11/2026): fica de fora até existir
+SEM_EXPORTACAO = {'Movimentações'}
 # totalizadores (Central de relatórios › Expedição): dizem quem trabalhou em cada dia, de todos os usuários de uma vez.
 # Para essas 3 ações o robô só pede o detalhado de quem aparece lá (não depende do usuarios.csv; quem tem ativo=N continua de fora).
 TOTALIZADORES = {'Separações': 'Separação por operador', 'Alocações': 'Alocação por operador', 'Conferência para expedição': 'Conferência por operador'}
@@ -99,6 +101,7 @@ def ler_usuarios(arq: Path, loja: str) -> list[tuple[str, str]]:
             acoes = [canon.get(sem_acento(a), a.strip()) for a in str(r.get('acoes', '')).split(',') if a.strip()]
             if any(sem_acento(a) in ('todas', 'tudo', '*') for a in acoes):
                 acoes = ACOES_SEENC
+            acoes = [a for a in acoes if a not in SEM_EXPORTACAO]
             for acao in acoes:
                 if str(r.get('usuario', '')).strip():
                     pares.append((r['usuario'].strip(), acao))
@@ -248,7 +251,7 @@ def main() -> int:
         resumo, erros = subir(arquivos, ini, fim)
     else:
         from playwright.sync_api import sync_playwright
-        from .navegador import Bloqueio, Seenc, pausa
+        from .navegador import Bloqueio, Seenc, SemExportar, pausa
         if a.modo == 'completo' and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
             log('· Portal ainda não configurado (PORTAL_API_URL / PORTAL_ROBO_SECRET): nada foi pedido no Seenc. Rode o modo diagnostico.')
             return 0
@@ -318,7 +321,7 @@ def main() -> int:
                         continue
                     # em lotes: pede até LOTE_PEDIDOS exportações e baixa todas juntas. Não precisa saber qual cartão é de quem:
                     # cada arquivo traz o operador nas linhas e o tipo no cabeçalho; repetir um arquivo também não duplica (chave)
-                    arquivos, falhas_seguidas = [], 0
+                    arquivos, falhas_seguidas, sem_exportar = [], 0, set()
                     for k in range(0, len(pares), LOTE_PEDIDOS):
                         if falhas_seguidas >= 4:   # o mesmo passo falhando sempre: é a tela que mudou, não adianta gastar minutos
                             break
@@ -328,6 +331,8 @@ def main() -> int:
                         for usr, acao in lote:
                             if falhas_seguidas >= 4:
                                 break
+                            if acao in sem_exportar:
+                                continue
                             for tentativa in (1, 2):
                                 try:
                                     st = s.solicitar(url_acoes, usr, acao, periodo)
@@ -340,6 +345,13 @@ def main() -> int:
                                     break
                                 except Bloqueio:
                                     raise
+                                except SemExportar as e:
+                                    sem_exportar.add(acao)
+                                    msg = f'⚠ {loja} · {acao}: {e}. Pulei esta ação (as linhas existem no Seenc, mas não dá para baixar).'
+                                    log(msg)
+                                    resumo.append(msg)
+                                    s.foto(f'sem_exportar_{acao}')
+                                    break
                                 except Exception as e:
                                     s.foto(f'{usr}_{acao}_{tentativa}')
                                     if tentativa == 2:
