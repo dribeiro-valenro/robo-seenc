@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import os
 import sys
 import time
@@ -66,16 +67,29 @@ def periodo_datas(periodo: str) -> tuple[str, str]:
     return p[0].isoformat(), p[1].isoformat()
 
 
+def ler_texto(arq: Path) -> str:
+    """Lê o usuarios.csv linha a linha em UTF-8 ou no formato do Excel/Windows (cp1252), mesmo misturado."""
+    linhas = []
+    for l in arq.read_bytes().split(b'\n'):
+        try:
+            linhas.append(l.decode('utf-8'))
+        except UnicodeDecodeError:
+            linhas.append(l.decode('cp1252'))
+    return '\n'.join(x.rstrip('\r') for x in linhas).lstrip('\ufeff')
+
+
 def ler_usuarios(arq: Path, loja: str) -> list[tuple[str, str]]:
     """config/usuarios.csv: loja;usuario;acoes;ativo  (ações separadas por vírgula, com o nome igual ao da tela do Seenc)."""
     pares = []
-    with arq.open(encoding='utf-8-sig') as f:
-        for r in csv.DictReader(f, delimiter=';'):
+    canon = {sem_acento(x): x for x in ACOES_SEENC}
+    for r in csv.DictReader(io.StringIO(ler_texto(arq)), delimiter=';'):
+        if True:
             if str(r.get('ativo', 'S')).strip().upper() not in ('S', 'SIM', '1', 'X'):
                 continue
             if str(r.get('loja', '')).strip().upper() != loja:
                 continue
-            acoes = [a.strip() for a in str(r.get('acoes', '')).split(',') if a.strip()]
+            # aceita sem acento / maiúsculas diferentes: "conferencia para expedicao" vira o nome da tela do Seenc
+            acoes = [canon.get(sem_acento(a), a.strip()) for a in str(r.get('acoes', '')).split(',') if a.strip()]
             if any(sem_acento(a) in ('todas', 'tudo', '*') for a in acoes):
                 acoes = ACOES_SEENC
             for acao in acoes:
@@ -88,9 +102,8 @@ def ler_usuarios(arq: Path, loja: str) -> list[tuple[str, str]]:
 
 def nomes_cadastrados(arq: Path, loja: str) -> set[str]:
     """Todos os nomes da loja no usuarios.csv, ativos ou não (ativo=N serve para calar o aviso de quem não interessa)."""
-    with arq.open(encoding='utf-8-sig') as f:
-        return {' '.join(str(r.get('usuario', '')).split()).lower() for r in csv.DictReader(f, delimiter=';')
-                if str(r.get('loja', '')).strip().upper() == loja}
+    return {' '.join(str(r.get('usuario', '')).split()).lower() for r in csv.DictReader(io.StringIO(ler_texto(arq)), delimiter=';')
+            if str(r.get('loja', '')).strip().upper() == loja}
 
 
 def subir(arquivos: list[Path], ini: str, fim: str, loja_fixa: str = '') -> tuple[list[str], int]:
@@ -223,7 +236,9 @@ def main() -> int:
                                     if tentativa == 2:
                                         log(f'✗ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
                                         erros += 1
-                            pausa(2, 4)
+                                    if tentativa == 1:   # na 2ª tentativa recarrega a tela do zero
+                                        s.p.goto(url_ativ, wait_until='domcontentloaded')
+                            pausa(1, 2)
                         if pedidos:
                             novos_arq = s.baixar_novas(url_ativ, total, pedidos, len(arquivos) + 1)
                             if len(novos_arq) < pedidos:

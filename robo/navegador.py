@@ -193,9 +193,11 @@ class Seenc:
     # ---------- pedir o relatório ----------
     def solicitar(self, url_acoes: str, usuario: str, acao: str, periodo: str) -> str:
         """Filtra e pede a exportação de todos os registros. Devolve 'pedido' ou 'vazio' (sem registros no período)."""
-        self.p.goto(url_acoes, wait_until='domcontentloaded')
-        self._esperar_rede()
-        self.checar_bloqueios()
+        # já está na tela? só troca os filtros (sem recarregar: ~5 s a menos por pedido)
+        if self.p.url.split('?')[0].rstrip('/') != url_acoes.split('?')[0].rstrip('/') or self.p.get_by_role('dialog').count():
+            self.p.goto(url_acoes, wait_until='domcontentloaded')
+            self._esperar_rede()
+            self.checar_bloqueios()
         self.escolher_usuario(usuario)
         pausa(0.8, 1.6)
         self.escolher_acao(acao)
