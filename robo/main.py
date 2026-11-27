@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import re
 import os
 import sys
 import time
@@ -30,10 +31,16 @@ RAIZ = Path(__file__).resolve().parent.parent
 SAIDA = RAIZ / 'saida'
 # as ações da lista do Seenc; "Todas" no usuarios.csv vira esta lista
 ACOES_SEENC = ['Separações', 'Movimentações', 'Alocações', 'Inventários', 'Conferência para expedição']
+# totalizadores (Central de relatórios › Expedição): dizem quem trabalhou em cada dia, de todos os usuários de uma vez.
+# Para essas 3 ações o robô só pede o detalhado de quem aparece lá (não depende do usuarios.csv; quem tem ativo=N continua de fora).
+TOTALIZADORES = {'Separações': 'Separação por operador', 'Alocações': 'Alocação por operador', 'Conferência para expedição': 'Conferência por operador'}
+MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
+USAR_TOTALIZADOR = os.environ.get('ROBO_TOTALIZADOR', '1').strip() not in ('0', 'nao', 'não', 'N')
 URLS_PADRAO = {
     'SEENC_URL_LOGIN': 'https://wms.seenc.com.br/login',
     'SEENC_URL_ACOES': 'https://wms.seenc.com.br/app/relatorios/acoes-de-usuarios',
     'SEENC_URL_ATIVIDADES': 'https://wms.seenc.com.br/app/minhas-atividades',
+    'SEENC_URL_EXPEDICAO': 'https://wms.seenc.com.br/app/relatorios/expedicao',
 }
 # pede até N exportações e baixa juntas (cabem na 1ª página de Minhas atividades, 25 cartões). ROBO_LOTE=1 = um por vez.
 LOTE_PEDIDOS = max(1, min(int(os.environ.get('ROBO_LOTE', '10') or 10), 20))
@@ -106,6 +113,50 @@ def nomes_cadastrados(arq: Path, loja: str) -> set[str]:
             if str(r.get('loja', '')).strip().upper() == loja}
 
 
+def meses_do_periodo(ini: str, fim: str) -> list[tuple[int, int]]:
+    """(ano, mês) de cada mês que o período toca (ex.: "ontem" no dia 1º = mês anterior)."""
+    a, m = int(ini[:4]), int(ini[5:7])
+    fa, fm = int(fim[:4]), int(fim[5:7])
+    out = []
+    while (a, m) <= (fa, fm):
+        out.append((a, m))
+        a, m = (a + 1, 1) if m == 12 else (a, m + 1)
+    return out
+
+
+def ler_totalizador(arq: Path, ini: str, fim: str) -> tuple[str, set[str]]:
+    """Qual ação é (pelo nome do arquivo ou pela 3ª coluna) e quem teve registro entre ini e fim."""
+    from .leitor import dia_seenc, ler_tabela
+    tab = ler_tabela(arq)
+    if not tab:
+        return '', set()
+    cab = [sem_acento(c) for c in tab[0]]
+    nome = sem_acento(arq.name)
+    pistas = nome + ' ' + ' '.join(cab[2:])
+    acao = ('Separações' if re.search(r'separa', pistas) else 'Alocações' if re.search(r'aloca', pistas)
+            else 'Conferência para expedição' if re.search(r'confer', pistas) else '')
+    i_dia = next((i for i, c in enumerate(cab) if c.startswith('dia') or c.startswith('data')), 0)
+    i_usr = next((i for i, c in enumerate(cab) if c.startswith('usuario') or c.startswith('operador')), 1)
+    pessoas = set()
+    for l in tab[1:]:
+        if len(l) <= max(i_dia, i_usr):
+            continue
+        d = dia_seenc(l[i_dia])
+        qtd = next((x for x in l[i_usr + 1:] if str(x).strip()), '0')
+        try:
+            tem = float(str(qtd).replace('.', '').replace(',', '.')) > 0
+        except ValueError:
+            tem = True
+        if d and ini <= d <= fim and tem and str(l[i_usr]).strip():
+            pessoas.add(' '.join(str(l[i_usr]).split()))
+    return acao, pessoas
+
+
+def nomes_inativos(arq: Path, loja: str) -> set[str]:
+    return {' '.join(str(r.get('usuario', '')).split()).lower() for r in csv.DictReader(io.StringIO(ler_texto(arq)), delimiter=';')
+            if str(r.get('loja', '')).strip().upper() == loja and str(r.get('ativo', 'S')).strip().upper() not in ('S', 'SIM', '1', 'X')}
+
+
 def subir(arquivos: list[Path], ini: str, fim: str, loja_fixa: str = '') -> tuple[list[str], int]:
     portal = Portal(os.environ.get('PORTAL_API_URL', ''), os.environ.get('PORTAL_ROBO_SECRET', ''), os.environ.get('PORTAL_CHAVE_PUBLICA', ''))
     loja_padrao = os.environ.get('LOJA_PADRAO', '').strip().upper()
@@ -143,6 +194,41 @@ def subir(arquivos: list[Path], ini: str, fim: str, loja_fixa: str = '') -> tupl
     return resumo, erros
 
 
+def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fim: str, loja: str) -> dict[str, set[str]]:
+    """Pede os totalizadores, baixa e devolve {ação: pessoas com registro no período}. Se falhar, devolve o que conseguiu
+    (as ações que faltarem continuam pelo usuarios.csv: o totalizador economiza, mas não pode impedir a coleta)."""
+    from .navegador import Bloqueio, pausa
+    meses = meses_do_periodo(ini, fim)
+    try:
+        total = s.total_atividades(url_ativ)
+        pedidos = 0
+        for ac in acoes:
+            for ano, mes in meses:
+                s.solicitar_totalizador(url_exp, TOTALIZADORES[ac], MESES[mes - 1], ano)
+                pedidos += 1
+                pausa(1, 2)
+        arqs = s.baixar_novas(url_ativ, total, pedidos, 1, espera_max_s=300, pasta='totalizadores')
+    except Bloqueio:
+        raise
+    except Exception as e:
+        s.foto('totalizador')
+        log(f'⚠ {loja}: totalizador falhou ({str(e).splitlines()[0][:160]}). Sigo pelo usuarios.csv.')
+        return {}
+    quem: dict[str, set[str]] = {}
+    for arq in arqs:
+        try:
+            ac, pessoas = ler_totalizador(arq, ini, fim)
+        except Exception as e:
+            log(f'⚠ {arq.name}: não consegui ler o totalizador ({e})')
+            continue
+        if ac in acoes:
+            quem.setdefault(ac, set()).update(pessoas)
+        else:
+            log(f'⚠ {arq.name}: não reconheci de qual ação é este totalizador')
+    log(f'{loja}: totalizador → ' + ' · '.join(f'{ac}: {len(quem[ac])} pessoa(s)' if ac in quem else f'{ac}: (sem arquivo, vai pelo usuarios.csv)' for ac in acoes))
+    return quem
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--modo', default=os.environ.get('MODO', 'completo'), choices=['completo', 'teste', 'diagnostico', 'so_carga'])
@@ -166,7 +252,7 @@ def main() -> int:
         if a.modo == 'completo' and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
             log('· Portal ainda não configurado (PORTAL_API_URL / PORTAL_ROBO_SECRET): nada foi pedido no Seenc. Rode o modo diagnostico.')
             return 0
-        url_login, url_acoes, url_ativ = (os.environ.get(k, '').strip() or URLS_PADRAO[k] for k in ('SEENC_URL_LOGIN', 'SEENC_URL_ACOES', 'SEENC_URL_ATIVIDADES'))
+        url_login, url_acoes, url_ativ, url_exp = (os.environ.get(k, '').strip() or URLS_PADRAO[k] for k in ('SEENC_URL_LOGIN', 'SEENC_URL_ACOES', 'SEENC_URL_ATIVIDADES', 'SEENC_URL_EXPEDICAO'))
         lojas = [l.strip().upper() for l in os.environ.get('ROBO_LOJAS', 'DIGOS,CACAL,DROSA').split(',') if l.strip().upper() in LOJAS]
         with sync_playwright() as pw:
             nav = pw.chromium.launch(headless=not a.visivel)
@@ -209,6 +295,24 @@ def main() -> int:
                     so_acoes = [x.strip().lower() for x in os.environ.get('ROBO_ACOES', '').split(',') if x.strip()]
                     if so_acoes:   # rodada parcial do meio do dia: só as ações pedidas (ex.: Separações)
                         pares = [(u, ac) for u, ac in pares if ac.lower() in so_acoes]
+                    alvo_tot = [ac for ac in TOTALIZADORES if not so_acoes or ac.lower() in so_acoes]
+                    if USAR_TOTALIZADOR and alvo_tot:
+                        quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini, fim, loja)
+                        if quem:
+                            fora = nomes_inativos(usuarios_csv, loja)
+                            cadastrados = nomes_cadastrados(usuarios_csv, loja)
+                            pares = [(u, ac) for u, ac in pares if ac not in quem]   # essas ações passam a vir do totalizador
+                            for ac in alvo_tot:
+                                if ac not in quem:
+                                    continue
+                                for u in sorted(quem[ac], key=str.lower):
+                                    if u.lower() in fora:
+                                        continue
+                                    pares.append((u, ac))
+                                    if u.lower() not in cadastrados:
+                                        log(f'⚠ {loja}: {u} trabalhou em {ac} e não está no usuarios.csv (entrou assim mesmo)')
+                            ordem = {x: i for i, x in enumerate(ACOES_SEENC)}
+                            pares = sorted(dict.fromkeys(pares), key=lambda p: (ordem.get(p[1], 99), p[0].lower()))
                     log(f'{loja}: {len(pares)} pedido(s) a fazer (usuário × ação).')
                     if not pares:
                         continue

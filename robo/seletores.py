@@ -41,3 +41,7 @@ BOTAO_BAIXAR = 'Baixar arquivo'
 TEXTO_CONCLUIDO = r'Conclu[ií]do'
 TEXTO_ERRO = r'\bErro\b|\bFalhou\b|\bFalha\b|Cancelad'
 TEXTO_TOTAL = r'\d+\s*-\s*\d+\s+de\s+(\d+)'       # paginação "1 - 25 de 705"
+
+# Central de relatórios › Expedição (totalizadores por operador: uma linha por operador e dia, de todos os usuários)
+BOTAO_GERAR = r'^\W*Gerar relat[oó]rio\W*$'
+TEXTO_SUCESSO_TOT = r'Relat[oó]rio solicitado com sucesso'

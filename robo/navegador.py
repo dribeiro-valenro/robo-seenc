@@ -121,7 +121,8 @@ class Seenc:
 
     def _campo(self, rotulo: str) -> Locator | None:
         """Campo de filtro do Seenc: o rótulo é uma etiqueta dentro do campo ("Ação:", "Período:"), não um <label>."""
-        xp = f'xpath=//span[normalize-space(.)="{rotulo}:"]/ancestor::div[.//input][1]//input'
+        # aceita "* Mês:" (campo obrigatório) e etiquetas em span, p, label…
+        xp = f'xpath=//*[not(*)][normalize-space(translate(., "*", ""))="{rotulo}:"]/ancestor::div[.//input][1]//input'
         return (self._visivel(self.p.locator(xp)) or self._visivel(self.p.get_by_label(rotulo, exact=True))
                 or self._visivel(self.p.get_by_role('combobox', name=rotulo)) or self._visivel(self.p.get_by_placeholder(rotulo, exact=True)))
 
@@ -233,7 +234,8 @@ class Seenc:
         fim, vazio_seguidos = time.time() + 30, 0
         while True:   # o Seenc só habilita "Exportar planilha" quando o filtro trouxe linhas
             carregando = self.p.locator('.MuiBackdrop-root:visible [role="progressbar"]').count()
-            if not carregando and exportar.is_enabled():
+            # em algumas ações (ex.: Movimentações) o botão some quando não há linhas, em vez de ficar desabilitado
+            if not carregando and exportar.count() and exportar.is_enabled(timeout=1000):
                 break
             vazio_seguidos = vazio_seguidos + 1 if (not carregando and self.p.get_by_text(rx(SEL.TEXTO_VAZIO)).count()) else 0
             if vazio_seguidos >= 3:   # 3 s seguidos sem linhas: não é o resultado antigo piscando na tela
@@ -283,7 +285,7 @@ class Seenc:
         m = re.search(SEL.TEXTO_TOTAL, self.p.locator('body').inner_text())
         return int(m.group(1)) if m else 0
 
-    def baixar_novas(self, url_ativ: str, total_antes: int, qtd: int, n0: int, espera_max_s: int = 600) -> list[Path]:
+    def baixar_novas(self, url_ativ: str, total_antes: int, qtd: int, n0: int, espera_max_s: int = 600, pasta: str = 'arquivos') -> list[Path]:
         """Espera as `qtd` exportações pedidas aparecerem no topo de Minhas atividades, Concluídas, e baixa todas.
 
         Não importa qual cartão é de qual usuário: o arquivo traz o operador em cada linha e o tipo pelo cabeçalho.
@@ -314,7 +316,8 @@ class Seenc:
                 self._clicar(bt.first)
             dl = d.value
             nome = re.sub(r'[^\w.-]+', '_', dl.suggested_filename or f'relatorio_{n0 + k}.csv')
-            destino = self.saida / 'arquivos' / f'{n0 + k:03d}_{nome}'
+            (self.saida / pasta).mkdir(parents=True, exist_ok=True)
+            destino = self.saida / pasta / f'{n0 + k:03d}_{nome}'
             dl.save_as(destino)
             baixados.append(destino)
             pausa(1.0, 2.0)
@@ -329,6 +332,44 @@ class Seenc:
             if c.count():
                 cards.append(c.first)
         return cards
+
+    # ---------- totalizadores (Central de relatórios › Expedição): quem trabalhou em cada dia, de todos os usuários de uma vez ----------
+    def solicitar_totalizador(self, url_exp: str, titulo: str, mes: str, ano: int) -> None:
+        """Abre o cartão (ex.: "Separação por operador"), escolhe mês e ano e clica em Gerar relatório. O arquivo sai em Minhas atividades."""
+        self.p.goto(url_exp, wait_until='domcontentloaded')
+        self._esperar_rede()
+        self.checar_bloqueios()
+        bt_txt = 'contains(normalize-space(.), "Mês e ano")'
+        bt = self._visivel(self.p.locator(f'xpath=//*[normalize-space(.)="{titulo}"]/ancestor::*[.//button[{bt_txt}]][1]//button[{bt_txt}]'))
+        if not bt:
+            raise RuntimeError(f'[Totalizador] não achei o cartão "{titulo}" com o botão "Mês e ano"')
+        self._clicar(bt)
+        pausa(0.8, 1.4)
+        for rotulo, valor in (('Mês', mes), ('Ano', str(ano))):
+            campo = self._campo(rotulo)
+            if not campo:
+                raise RuntimeError(f'[Totalizador] não achei o campo "{rotulo}"')
+            if self._valor(campo).lower() == valor.lower():
+                continue
+            self._clicar(campo)
+            pausa(0.5, 1.0)
+            op = self._opcao(valor)
+            if not op:
+                self.p.keyboard.press('Escape')
+                raise RuntimeError(f'[Totalizador] "{valor}" não está na lista de {rotulo}')
+            self._clicar(op)
+            pausa(0.4, 0.8)
+        gerar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_GERAR)))
+        if not gerar:
+            raise RuntimeError('[Totalizador] não achei o botão "Gerar relatório"')
+        self._clicar(gerar)
+        try:
+            self.p.get_by_text(rx(SEL.TEXTO_SUCESSO_TOT)).first.wait_for(timeout=30000)
+        except PwTimeout:
+            raise RuntimeError('[Totalizador] o Seenc não confirmou ("Relatório solicitado com sucesso" não apareceu)') from None
+        fechar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_FECHAR)))
+        if fechar:
+            self._clicar(fechar)
 
     def acoes_do_seenc(self) -> list[str]:
         """Opções do campo Ação (na tela já aberta)."""
