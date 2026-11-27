@@ -1,0 +1,323 @@
+"""Robô de navegador do Seenc: faz na tela o mesmo que a pessoa faz à mão, em ritmo humano.
+
+Para cada usuário × ação (um de cada vez, como na gravação de passos de 26/11):
+  Ações de usuários → Usuário, Ação, Período (pronto) → Filtrar → Exportar planilha → "Todos os registros"
+  → Exportar todos os registros → Minhas atividades → espera a atividade nova ficar Concluída → Baixar arquivo.
+Os cartões de Minhas atividades não dizem de qual usuário é cada exportação; por isso o robô pede uma de cada vez
+e baixa a de cima assim que o total de atividades sobe. Não chama nenhum endpoint interno do Seenc.
+"""
+from __future__ import annotations
+
+import json
+import random
+import re
+import time
+from pathlib import Path
+
+from playwright.sync_api import Locator, Page, TimeoutError as PwTimeout
+
+from . import seletores as SEL
+
+
+class Bloqueio(Exception):
+    """Algo que o robô não deve contornar (captcha, 2FA, desafio do Cloudflare, login recusado)."""
+
+
+def rx(t: str) -> re.Pattern:
+    return re.compile(t, re.I)
+
+
+def pausa(a: float = 2.5, b: float = 5.0) -> None:
+    time.sleep(random.uniform(a, b))
+
+
+class Seenc:
+    def __init__(self, page: Page, saida: Path, log):
+        self.p, self.saida, self.log = page, saida, log
+        (saida / 'erros').mkdir(parents=True, exist_ok=True)
+        (saida / 'arquivos').mkdir(parents=True, exist_ok=True)
+
+    # ---------- registro de falha: print + HTML para ajustar os seletores ----------
+    def foto(self, nome: str) -> None:
+        base = self.saida / 'erros' / re.sub(r'[^\w.-]+', '_', nome)[:80]
+        try:
+            self.p.screenshot(path=f'{base}.png', full_page=True)
+            Path(f'{base}.html').write_text(self.p.content(), encoding='utf-8')
+        except Exception:   # a foto não pode derrubar o robô
+            pass
+
+    def checar_bloqueios(self) -> None:
+        t = (self.p.title() or '').lower()
+        if 'just a moment' in t or 'attention required' in t or self.p.locator('iframe[src*="challenges.cloudflare"]').count():
+            raise Bloqueio('O Cloudflare do Seenc pediu verificação (IP de datacenter). Não vamos contornar: usar a VM no Brasil (plano B).')
+        if self.p.locator('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], .g-recaptcha, .h-captcha').count():
+            raise Bloqueio('O login do Seenc tem captcha. Não vamos contornar: a nuvem não serve, precisa de um computador com login manual.')
+
+    # ---------- login ----------
+    def login(self, url: str, usuario: str, senha: str) -> None:
+        if not usuario or not senha:
+            raise Bloqueio('Faltam SEENC_USUARIO e/ou SEENC_SENHA nos Secrets do GitHub')
+        self.p.goto(url, wait_until='domcontentloaded')
+        self.p.wait_for_load_state('networkidle')
+        self.checar_bloqueios()
+        senha_in = self.p.locator('input[type="password"]').first
+        if not senha_in.count():
+            self.log('Tela de login não apareceu (sessão já aberta?). Seguindo.')
+            return
+        user_in = self.p.get_by_label(rx(SEL.LOGIN_USUARIO)).first
+        if not user_in.count():
+            user_in = self.p.get_by_placeholder(rx(SEL.LOGIN_USUARIO)).first
+        if not user_in.count():
+            user_in = self.p.locator('input[type="email"], input[type="text"]').first
+        user_in.fill(usuario)
+        pausa(0.5, 1.2)
+        senha_in.fill(senha)
+        pausa(0.5, 1.2)
+        bt = self.p.get_by_role('button', name=rx(SEL.LOGIN_BOTAO)).first
+        bt.click() if bt.count() else senha_in.press('Enter')
+        try:
+            self.p.wait_for_load_state('networkidle', timeout=30000)
+        except PwTimeout:
+            pass
+        self.checar_bloqueios()
+        if self.p.locator('input[type="password"]').count() and self.p.locator('input[type="password"]').first.is_visible():
+            self.foto('login_recusado')
+            raise Bloqueio('O Seenc não aceitou o login (usuário/senha?) ou pediu um código (2FA). Veja saida/erros/login_recusado.png')
+        if self.p.get_by_text(rx(r'c[oó]digo de verifica|autentica[cç][aã]o em duas|token enviado')).count():
+            raise Bloqueio('O login do Seenc pediu 2FA. Não vamos contornar.')
+        self.log('Login ok.')
+
+    # ---------- campos da tela (Material UI) ----------
+    def _visivel(self, loc: Locator) -> Locator | None:
+        for i in range(min(loc.count(), 10)):
+            if loc.nth(i).is_visible():
+                return loc.nth(i)
+        return None
+
+    def _opcao(self, valor: str) -> Locator | None:
+        """Item da lista que abriu (Autocomplete e Select do Material UI usam role=option; menus, menuitem)."""
+        exato = re.compile(r'^\W*' + re.escape(valor) + r'\W*$', re.I)
+        for role in ('option', 'menuitem'):
+            o = self._visivel(self.p.get_by_role(role, name=exato))
+            if o:
+                return o
+        return self._visivel(self.p.get_by_text(valor, exact=True))
+
+    def escolher_usuario(self, nome: str) -> None:
+        """Autocomplete "Usuário": limpa, digita o nome e escolhe na lista. O campo vem preenchido com o último usado."""
+        campo = self._visivel(self.p.get_by_label(SEL.ROTULO_USUARIO, exact=True)) or self._visivel(self.p.get_by_role('combobox', name=SEL.ROTULO_USUARIO))
+        if not campo:
+            raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_USUARIO}"')
+        campo.click()
+        campo.press('Control+A')
+        campo.press('Backspace')
+        campo.type(nome, delay=60)
+        pausa(1.0, 1.8)
+        op = self._opcao(nome)
+        if not op:
+            raise RuntimeError(f'"{nome}" não apareceu na lista de Usuário (o nome tem de ser igual ao do Seenc)')
+        op.click()
+
+    def escolher_acao(self, acao: str) -> None:
+        """Select "Ação": abre a lista e escolhe."""
+        campo = self._visivel(self.p.get_by_role('combobox', name=re.compile(SEL.ROTULO_ACAO, re.I))) or self._visivel(self.p.get_by_label(SEL.ROTULO_ACAO, exact=True))
+        if not campo:
+            raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_ACAO}"')
+        if acao.lower() in (campo.inner_text() or '').lower():
+            return
+        campo.click()
+        pausa(0.6, 1.2)
+        op = self._opcao(acao)
+        if not op:
+            self.p.keyboard.press('Escape')
+            raise RuntimeError(f'"{acao}" não está na lista de Ação')
+        op.click()
+
+    def escolher_periodo(self, periodo: str) -> None:
+        """Campo "Período" (só leitura): abre o painel, clica no período pronto e em Confirmar."""
+        texto = SEL.PERIODOS[periodo]
+        campo = self._visivel(self.p.get_by_label(SEL.ROTULO_PERIODO, exact=True)) or self._visivel(self.p.get_by_role('textbox', name=SEL.ROTULO_PERIODO))
+        if not campo:
+            raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_PERIODO}"')
+        campo.click()
+        pausa(0.6, 1.2)
+        bt = self._visivel(self.p.get_by_role('button', name=re.compile(r'^\W*' + re.escape(texto) + r'\W*$', re.I)))
+        if not bt:
+            raise RuntimeError(f'O painel de Período não mostrou "{texto}"')
+        bt.click()
+        pausa(0.4, 0.9)
+        ok = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_CONFIRMAR_PERIODO)))
+        if ok:
+            ok.click()
+
+    # ---------- pedir o relatório ----------
+    def solicitar(self, url_acoes: str, usuario: str, acao: str, periodo: str) -> str:
+        """Filtra e pede a exportação de todos os registros. Devolve 'pedido' ou 'vazio' (sem registros no período)."""
+        self.p.goto(url_acoes, wait_until='domcontentloaded')
+        self._esperar_rede()
+        self.checar_bloqueios()
+        self.escolher_usuario(usuario)
+        pausa(0.8, 1.6)
+        self.escolher_acao(acao)
+        pausa(0.8, 1.6)
+        self.escolher_periodo(periodo)
+        pausa(0.8, 1.6)
+        bt = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_FILTRAR)))
+        if bt:
+            bt.click()
+        self._esperar_rede()
+        pausa(1.5, 2.5)
+        if self.p.get_by_text(rx(SEL.TEXTO_VAZIO)).count():
+            return 'vazio'
+        self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first.click()
+        pausa(0.8, 1.5)
+        dlg = self.p.get_by_role('dialog')
+        todos = dlg.get_by_label(rx(SEL.OPCAO_TODOS))
+        (todos.first if todos.count() else dlg.get_by_text(rx(SEL.OPCAO_TODOS)).first).click()
+        pausa(0.5, 1.0)
+        dlg.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR_TODOS)).first.click()
+        try:
+            self.p.get_by_text(rx(SEL.TEXTO_SUCESSO)).first.wait_for(timeout=30000)
+        except PwTimeout:
+            raise RuntimeError('O Seenc não confirmou a exportação ("Exportação solicitada com sucesso" não apareceu)')
+        fechar = self._visivel(self.p.get_by_role('dialog').get_by_role('button', name=rx(SEL.BOTAO_FECHAR)))
+        if fechar:
+            fechar.click()
+        return 'pedido'
+
+    def _esperar_rede(self) -> None:
+        try:
+            self.p.wait_for_load_state('networkidle', timeout=30000)
+        except PwTimeout:
+            pass
+
+    # ---------- Minhas atividades ----------
+    def abrir_atividades(self, url_ativ: str) -> None:
+        if self.p.url.rstrip('/') == url_ativ.rstrip('/'):
+            bt = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_ATUALIZAR)))
+            if bt:
+                bt.click()
+                self._esperar_rede()
+                pausa(1.0, 1.5)
+                return
+        self.p.goto(url_ativ, wait_until='domcontentloaded')
+        self._esperar_rede()
+        pausa(1.0, 1.5)
+
+    def total_atividades(self, url_ativ: str) -> int:
+        """Quantas atividades existem (paginação "1 - 25 de N"); a mais nova fica em cima."""
+        self.abrir_atividades(url_ativ)
+        m = re.search(SEL.TEXTO_TOTAL, self.p.locator('body').inner_text())
+        return int(m.group(1)) if m else 0
+
+    def baixar_novas(self, url_ativ: str, total_antes: int, qtd: int, n0: int, espera_max_s: int = 600) -> list[Path]:
+        """Espera as `qtd` exportações pedidas aparecerem no topo de Minhas atividades, Concluídas, e baixa todas.
+
+        Não importa qual cartão é de qual usuário: o arquivo traz o operador em cada linha e o tipo pelo cabeçalho.
+        Se o tempo acabar, baixa as que ficaram prontas e avisa das que faltaram.
+        """
+        fim = time.time() + espera_max_s
+        while True:
+            total = self.total_atividades(url_ativ)
+            novas = min(max(total - total_antes, 0), qtd)
+            cards = self._cards()[:novas]
+            textos = [c.inner_text() for c in cards]
+            prontos = sum(1 for t in textos if re.search(SEL.TEXTO_CONCLUIDO, t, re.I) or re.search(SEL.TEXTO_ERRO, t, re.I))
+            if (novas == qtd and prontos == qtd) or time.time() > fim:
+                break
+            time.sleep(8)
+        if novas < qtd or prontos < novas:
+            self.foto(f'atividades_incompletas_{n0}')
+            self.log(f'⚠ {qtd} pedida(s), {novas} apareceram, {prontos} terminaram em {espera_max_s // 60} min: baixo o que ficou pronto')
+        baixados: list[Path] = []
+        for k, (card, txt) in enumerate(zip(cards, textos)):
+            if re.search(SEL.TEXTO_ERRO, txt, re.I):
+                self.log(f'✗ uma exportação deu erro no Seenc: {" ".join(txt.split())[:120]}')
+                continue
+            bt = card.get_by_role('button', name=SEL.BOTAO_BAIXAR)
+            if not (re.search(SEL.TEXTO_CONCLUIDO, txt, re.I) and bt.count() and bt.first.is_enabled()):
+                continue
+            with self.p.expect_download(timeout=90000) as d:
+                bt.first.click()
+            dl = d.value
+            nome = re.sub(r'[^\w.-]+', '_', dl.suggested_filename or f'relatorio_{n0 + k}.csv')
+            destino = self.saida / 'arquivos' / f'{n0 + k:03d}_{nome}'
+            dl.save_as(destino)
+            baixados.append(destino)
+            pausa(1.0, 2.0)
+        return baixados
+
+    def _cards(self) -> list[Locator]:
+        """Cartões de Minhas atividades, do mais novo para o mais antigo (um por barra de progresso)."""
+        barras = self.p.get_by_role('progressbar')
+        cards = []
+        for i in range(barras.count()):
+            c = barras.nth(i).locator('xpath=ancestor::*[count(.//*[@role="progressbar"]) = 1][last()]')
+            if c.count():
+                cards.append(c.first)
+        return cards
+
+    def acoes_do_seenc(self) -> list[str]:
+        """Opções do campo Ação (na tela já aberta)."""
+        campo = self._visivel(self.p.get_by_role('combobox', name=re.compile(SEL.ROTULO_ACAO, re.I))) or self._visivel(self.p.get_by_label(SEL.ROTULO_ACAO, exact=True))
+        if not campo:
+            return []
+        campo.click()
+        pausa(0.8, 1.2)
+        # a lista que acabou de abrir é a última visível (o Material UI cria o popup no fim da página)
+        caixas = [c for c in self.p.get_by_role('listbox').all() if c.is_visible()]
+        fonte = caixas[-1] if caixas else self.p
+        nomes = [' '.join(t.split()) for t in fonte.get_by_role('option').all_inner_texts() if t.strip()]
+        self.p.keyboard.press('Escape')
+        return nomes
+
+    def usuarios_do_seenc(self, url_acoes: str) -> list[str]:
+        """Nomes que a lista do campo Usuário oferece (para avisar de gente nova que não está no usuarios.csv)."""
+        self.p.goto(url_acoes, wait_until='domcontentloaded')
+        self._esperar_rede()
+        campo = self._visivel(self.p.get_by_label(SEL.ROTULO_USUARIO, exact=True)) or self._visivel(self.p.get_by_role('combobox', name=SEL.ROTULO_USUARIO))
+        if not campo:
+            return []
+        campo.click()
+        campo.press('Control+A')
+        campo.press('Backspace')
+        pausa(1.0, 1.5)
+        nomes: list[str] = []
+        lista = self.p.get_by_role('listbox')
+        for _ in range(60):   # a lista do Material UI carrega conforme rola
+            for t in self.p.get_by_role('option').all_inner_texts():
+                t = ' '.join(t.split())
+                if t and t not in nomes:
+                    nomes.append(t)
+            if not lista.count():
+                break
+            antes = len(nomes)
+            lista.first.evaluate('e => e.scrollBy(0, 400)')
+            pausa(0.3, 0.5)
+            if len(nomes) == antes and lista.first.evaluate('e => e.scrollTop + e.clientHeight >= e.scrollHeight - 2'):
+                break
+        self.p.keyboard.press('Escape')
+        return nomes
+
+    # ---------- diagnóstico: fotografa as telas para ajustar os seletores ----------
+    def diagnostico(self, urls: dict[str, str]) -> None:
+        pasta = self.saida / 'diagnostico'
+        pasta.mkdir(parents=True, exist_ok=True)
+        for nome, url in urls.items():
+            if not url:
+                continue
+            self.p.goto(url, wait_until='domcontentloaded')
+            try:
+                self.p.wait_for_load_state('networkidle', timeout=30000)
+            except PwTimeout:
+                pass
+            pausa(2, 3)
+            self.p.screenshot(path=str(pasta / f'{nome}.png'), full_page=True)
+            (pasta / f'{nome}.html').write_text(self.p.content(), encoding='utf-8')
+            controles = self.p.evaluate("""() => [...document.querySelectorAll('input,select,button,textarea,[role=combobox],[role=button],a,label')]
+              .filter(e => e.offsetParent !== null).slice(0, 400).map(e => ({ tag:e.tagName, tipo:e.type || null, id:e.id || null, nome:e.name || null,
+                classe:String(e.className || '').slice(0, 80), role:e.getAttribute('role'), aria:e.getAttribute('aria-label'), placeholder:e.getAttribute('placeholder'),
+                texto:(e.innerText || e.value || '').trim().slice(0, 80), href:e.tagName === 'A' ? (e.getAttribute('href') || '').slice(0, 120) : null,
+                opcoes:e.tagName === 'SELECT' ? [...e.options].slice(0, 200).map(o => o.text.trim()) : null }))""")
+            (pasta / f'{nome}_controles.json').write_text(json.dumps(controles, ensure_ascii=False, indent=1), encoding='utf-8')
+            self.log(f'Diagnóstico: {nome} → {len(controles)} controles visíveis')

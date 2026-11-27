@@ -1,0 +1,43 @@
+"""Textos da tela do Seenc (wms.seenc.com.br, Material UI) que o robô procura. Quando a Weesu mudar a tela, é aqui que se ajusta.
+
+Tudo é por TEXTO visível ou rótulo acessível (o que a tela mostra), não por posição nem por classe CSS (as classes
+css-xxxx do Material UI mudam a cada versão). Expressões são regex sem diferença de maiúsculas.
+Mapeado a partir da gravação de passos de 26/11/2026 (Central de relatórios › Ações de usuários e Minhas atividades).
+Se um passo falhar, o robô salva print + HTML da tela em saida/<loja>/erros/ para ajustar estes textos.
+"""
+
+# Login
+LOGIN_USUARIO = r'usu[aá]rio|e-?mail|login'          # rótulo ou placeholder do campo de usuário
+LOGIN_BOTAO = r'^\W*(entrar|acessar|login|logar)\W*$'
+
+# Central de relatórios › Ações de usuários
+ROTULO_USUARIO = 'Usuário'        # Autocomplete: digita o nome e escolhe na lista
+ROTULO_ACAO = 'Ação'              # Select: abre a lista e escolhe (Separações, Movimentações, Alocações, Inventários, Conferência para expedição)
+ROTULO_PERIODO = 'Período'        # campo só leitura: abre o painel com os períodos prontos + calendário
+BOTAO_CONFIRMAR_PERIODO = r'^\W*Confirmar\W*$'
+BOTAO_FILTRAR = r'^\W*Filtrar\W*$'
+TEXTO_VAZIO = r'nenhum[a]? .{0,40}encontrad|n[aã]o h[aá] registros|\b0\s*-\s*0 de 0\b'
+BOTAO_EXPORTAR = r'^\W*Exportar planilha\W*$'
+OPCAO_TODOS = r'Todos os registros'
+BOTAO_EXPORTAR_TODOS = r'^\W*Exportar todos os registros\W*$'
+TEXTO_SUCESSO = r'Exporta[cç][aã]o solicitada com sucesso'
+BOTAO_FECHAR = r'^\W*Fechar\W*$'
+
+# Períodos prontos do painel do campo Período
+PERIODOS = {
+    'hoje': 'Hoje',
+    'ontem': 'Ontem',
+    'ultimos_7': 'Últimos 7 dias',
+    'ultimos_15': 'Últimos 15 dias',
+    'semana_atual': 'Semana atual',
+    'semana_anterior': 'Semana anterior',
+    'mes_atual': 'Mês atual',
+    'mes_anterior': 'Mês anterior',
+}
+
+# Minhas atividades (cartões: "Exportação de pedidos de separação" · Concluído · Expira em … · botão Baixar arquivo)
+BOTAO_ATUALIZAR = r'^\W*Atualizar\W*$'
+BOTAO_BAIXAR = 'Baixar arquivo'
+TEXTO_CONCLUIDO = r'Conclu[ií]do'
+TEXTO_ERRO = r'\bErro\b|\bFalhou\b|\bFalha\b|Cancelad'
+TEXTO_TOTAL = r'\d+\s*-\s*\d+\s+de\s+(\d+)'       # paginação "1 - 25 de 705"

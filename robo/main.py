@@ -1,0 +1,269 @@
+"""Robô do relatório "Ações de usuários" do Seenc → Central de Operações (Supabase).
+
+Uso (o GitHub Actions chama assim; dá para rodar no computador também):
+  python -m robo.main                        # completo: login → pede → baixa → sobe para o portal
+  python -m robo.main --modo diagnostico     # só fotografa as telas (para ajustar seletores)
+  python -m robo.main --modo so_carga --pasta saida/arquivos   # só lê arquivos já baixados e sobe
+
+Configuração por variáveis de ambiente (Secrets/Variables do GitHub):
+  SEENC_URL_LOGIN, SEENC_URL_ACOES, SEENC_URL_ATIVIDADES (opcionais: o padrão é wms.seenc.com.br, o mesmo site para as 3 lojas)
+  SEENC_USUARIO_DIGOS / SEENC_SENHA_DIGOS, ..._CACAL, ..._DROSA (cada loja tem o seu Seenc: muda só o login)
+  ROBO_LOJAS (padrão DIGOS,CACAL,DROSA), PORTAL_API_URL, PORTAL_ROBO_SECRET, PORTAL_CHAVE_PUBLICA
+  PERIODO: um dos períodos prontos do Seenc (hoje, ontem, ultimos_7, ultimos_15, semana_atual, semana_anterior, mes_atual, mes_anterior)
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .leitor import LOJAS, ler_relatorio, sem_acento
+from .portal import ErroPortal, Portal
+
+RAIZ = Path(__file__).resolve().parent.parent
+SAIDA = RAIZ / 'saida'
+# as ações da lista do Seenc; "Todas" no usuarios.csv vira esta lista
+ACOES_SEENC = ['Separações', 'Movimentações', 'Alocações', 'Inventários', 'Conferência para expedição']
+URLS_PADRAO = {
+    'SEENC_URL_LOGIN': 'https://wms.seenc.com.br/login',
+    'SEENC_URL_ACOES': 'https://wms.seenc.com.br/app/relatorios/acoes-de-usuarios',
+    'SEENC_URL_ATIVIDADES': 'https://wms.seenc.com.br/app/minhas-atividades',
+}
+# pede até N exportações e baixa juntas (cabem na 1ª página de Minhas atividades, 25 cartões). ROBO_LOTE=1 = um por vez.
+LOTE_PEDIDOS = max(1, min(int(os.environ.get('ROBO_LOTE', '10') or 10), 20))
+_log_linhas: list[str] = []
+
+
+def log(msg: str) -> None:
+    linha = f'[{datetime.now(ZoneInfo("America/Sao_Paulo")):%H:%M:%S}] {msg}'
+    print(linha, flush=True)
+    _log_linhas.append(linha)
+
+
+def periodo_datas(periodo: str) -> tuple[str, str]:
+    """As datas que o período pronto do Seenc cobre (para registrar a carga no portal)."""
+    hoje = datetime.now(ZoneInfo('America/Sao_Paulo')).date()
+    seg = hoje - timedelta(days=hoje.weekday())   # o Seenc mostra a semana de domingo a sábado; a carga aceita qualquer intervalo
+    dom = hoje - timedelta(days=(hoje.weekday() + 1) % 7)
+    p = {
+        'hoje': (hoje, hoje),
+        'ontem': (hoje - timedelta(days=1), hoje - timedelta(days=1)),
+        'ultimos_7': (hoje - timedelta(days=6), hoje),      # "20/11/2026 - Hoje" em 26/11: inclui hoje
+        'ultimos_15': (hoje - timedelta(days=14), hoje),
+        'semana_atual': (dom, hoje),
+        'semana_anterior': (dom - timedelta(days=7), dom - timedelta(days=1)),
+        'mes_atual': (hoje.replace(day=1), hoje),
+        'mes_anterior': ((hoje.replace(day=1) - timedelta(days=1)).replace(day=1), hoje.replace(day=1) - timedelta(days=1)),
+    }.get(periodo)
+    if not p:
+        raise SystemExit(f'PERIODO inválido: {periodo}')
+    del seg
+    return p[0].isoformat(), p[1].isoformat()
+
+
+def ler_usuarios(arq: Path, loja: str) -> list[tuple[str, str]]:
+    """config/usuarios.csv: loja;usuario;acoes;ativo  (ações separadas por vírgula, com o nome igual ao da tela do Seenc)."""
+    pares = []
+    with arq.open(encoding='utf-8-sig') as f:
+        for r in csv.DictReader(f, delimiter=';'):
+            if str(r.get('ativo', 'S')).strip().upper() not in ('S', 'SIM', '1', 'X'):
+                continue
+            if str(r.get('loja', '')).strip().upper() != loja:
+                continue
+            acoes = [a.strip() for a in str(r.get('acoes', '')).split(',') if a.strip()]
+            if any(sem_acento(a) in ('todas', 'tudo', '*') for a in acoes):
+                acoes = ACOES_SEENC
+            for acao in acoes:
+                if str(r.get('usuario', '')).strip():
+                    pares.append((r['usuario'].strip(), acao))
+    # agrupa por ação: o campo Ação só muda quando troca de ação (menos cliques)
+    ordem = {a: i for i, a in enumerate(ACOES_SEENC)}
+    return sorted(dict.fromkeys(pares), key=lambda p: (ordem.get(p[1], 99), p[0]))
+
+
+def nomes_cadastrados(arq: Path, loja: str) -> set[str]:
+    """Todos os nomes da loja no usuarios.csv, ativos ou não (ativo=N serve para calar o aviso de quem não interessa)."""
+    with arq.open(encoding='utf-8-sig') as f:
+        return {' '.join(str(r.get('usuario', '')).split()).lower() for r in csv.DictReader(f, delimiter=';')
+                if str(r.get('loja', '')).strip().upper() == loja}
+
+
+def subir(arquivos: list[Path], ini: str, fim: str, loja_fixa: str = '') -> tuple[list[str], int]:
+    portal = Portal(os.environ.get('PORTAL_API_URL', ''), os.environ.get('PORTAL_ROBO_SECRET', ''), os.environ.get('PORTAL_CHAVE_PUBLICA', ''))
+    loja_padrao = os.environ.get('LOJA_PADRAO', '').strip().upper()
+    grupos: dict[tuple[str, str], list[dict]] = {}
+    resumo, erros = [], 0
+    for arq in arquivos:
+        try:
+            r = ler_relatorio(arq, loja_padrao, loja_fixa)
+        except Exception as e:   # um arquivo ruim não derruba os outros
+            log(f'✗ {arq.name}: {e}')
+            erros += 1
+            continue
+        if r['vazio']:
+            log(f'· {arq.name}: sem linhas')
+            continue
+        sem_loja = [l for l in r['linhas'] if l['cnpj_id'] not in LOJAS]
+        if sem_loja:
+            log(f'✗ {arq.name}: {len(sem_loja)} linha(s) sem loja ficaram de fora')
+            erros += 1
+        for l in r['linhas']:
+            if l['cnpj_id'] in LOJAS:
+                grupos.setdefault((r['tipo'], l['cnpj_id']), []).append(l)
+        log(f'✓ {arq.name}: {r["tipo"]}, {len(r["linhas"])} linha(s) · {r["mapa"]}')
+    for (tipo, loja), linhas in sorted(grupos.items()):
+        dias = sorted({l['dia'] for l in linhas})
+        p_ini, p_fim = min(ini, dias[0]), max(fim, dias[-1])
+        try:
+            res = portal.carregar(tipo, loja, p_ini, p_fim, f'robô Seenc {ini}..{fim}', linhas)
+            msg = f'{tipo} · {loja} · {p_ini} a {p_fim}: {len(linhas)} linha(s) → {res["novas"]} novas, {res["atualizadas"]} atualizadas, {res["iguais"]} iguais'
+            log('⇪ ' + msg)
+            resumo.append(msg)
+        except ErroPortal as e:
+            log(f'✗ carga {tipo} {loja}: {e}')
+            erros += 1
+    return resumo, erros
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--modo', default=os.environ.get('MODO', 'completo'), choices=['completo', 'teste', 'diagnostico', 'so_carga'])
+    ap.add_argument('--pasta', default='')
+    ap.add_argument('--visivel', action='store_true', help='abre o navegador na tela (para testar no computador)')
+    a = ap.parse_args()
+    SAIDA.mkdir(exist_ok=True)
+    periodo = os.environ.get('PERIODO', 'hoje').strip() or 'hoje'
+    ini, fim = periodo_datas(periodo)
+    log(f'Modo {a.modo} · período {periodo} ({ini} a {fim})' + (f' · só {os.environ["ROBO_ACOES"]}' if os.environ.get('ROBO_ACOES', '').strip() else ''))
+    erros = 0
+    resumo: list[str] = []
+
+    if a.modo == 'so_carga':
+        pasta = Path(a.pasta or SAIDA / 'arquivos')
+        arquivos = sorted(p for p in pasta.iterdir() if p.suffix.lower() in ('.xlsx', '.csv'))
+        resumo, erros = subir(arquivos, ini, fim)
+    else:
+        from playwright.sync_api import sync_playwright
+        from .navegador import Bloqueio, Seenc, pausa
+        if a.modo == 'completo' and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
+            log('· Portal ainda não configurado (PORTAL_API_URL / PORTAL_ROBO_SECRET): nada foi pedido no Seenc. Rode o modo diagnostico.')
+            return 0
+        url_login, url_acoes, url_ativ = (os.environ.get(k, '').strip() or URLS_PADRAO[k] for k in ('SEENC_URL_LOGIN', 'SEENC_URL_ACOES', 'SEENC_URL_ATIVIDADES'))
+        lojas = [l.strip().upper() for l in os.environ.get('ROBO_LOJAS', 'DIGOS,CACAL,DROSA').split(',') if l.strip().upper() in LOJAS]
+        with sync_playwright() as pw:
+            nav = pw.chromium.launch(headless=not a.visivel)
+            for loja in lojas:   # cada loja tem o seu Seenc: mesmo site, outro login → sessão nova por loja
+                usuario, senha = os.environ.get(f'SEENC_USUARIO_{loja}', ''), os.environ.get(f'SEENC_SENHA_{loja}', '')
+                if not usuario or not senha:
+                    log(f'✗ {loja}: faltam SEENC_USUARIO_{loja} / SEENC_SENHA_{loja} nos Secrets. Loja pulada.')
+                    erros += 1
+                    continue
+                log(f'===== {loja} =====')
+                t0 = time.time()
+                saida = SAIDA / loja.lower()
+                ctx = nav.new_context(accept_downloads=True, locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width': 1440, 'height': 900})
+                ctx.set_default_timeout(20000)
+                s = Seenc(ctx.new_page(), saida, log)
+                try:
+                    s.login(url_login, usuario, senha)
+                    usuarios_csv = RAIZ / 'config' / 'usuarios.csv'
+                    try:   # aviso de gente nova no Seenc que ninguém pôs no usuarios.csv (não é erro: só avisa)
+                        no_seenc = s.usuarios_do_seenc(url_acoes)
+                        conhecidos = nomes_cadastrados(usuarios_csv, loja)
+                        novos = [n for n in no_seenc if n.lower() not in conhecidos]
+                        if a.modo == 'diagnostico':
+                            (saida / 'usuarios_no_seenc.txt').write_text('\n'.join(no_seenc), encoding='utf-8')
+                            log(f'{loja}: {len(no_seenc)} nome(s) na lista de Usuário do Seenc → saida/{loja.lower()}/usuarios_no_seenc.txt')
+                            acoes_tela = s.acoes_do_seenc()
+                            (saida / 'acoes_no_seenc.txt').write_text('\n'.join(acoes_tela), encoding='utf-8')
+                            faltam = [x for x in ACOES_SEENC if x.lower() not in {y.lower() for y in acoes_tela}]
+                            log(f'{loja}: ações no Seenc: {", ".join(acoes_tela) or "(não li)"}' + (f' · ⚠ o robô procura e não achou: {", ".join(faltam)}' if faltam else ''))
+                        elif novos:
+                            msg = f'⚠ {loja}: {len(novos)} usuário(s) no Seenc fora do usuarios.csv (os dados deles NÃO estão vindo): {", ".join(novos[:15])}'
+                            log(msg)
+                            resumo.append(msg)
+                    except Exception as e:
+                        log(f'· {loja}: não consegui ler a lista de usuários do Seenc ({str(e).splitlines()[0][:120]})')
+                    if a.modo == 'diagnostico':
+                        s.diagnostico({'1_acoes_usuarios': url_acoes, '2_minhas_atividades': url_ativ})
+                        continue
+                    pares = ler_usuarios(usuarios_csv, loja)
+                    so_acoes = [x.strip().lower() for x in os.environ.get('ROBO_ACOES', '').split(',') if x.strip()]
+                    if so_acoes:   # rodada parcial do meio do dia: só as ações pedidas (ex.: Separações)
+                        pares = [(u, ac) for u, ac in pares if ac.lower() in so_acoes]
+                    log(f'{loja}: {len(pares)} pedido(s) a fazer (usuário × ação).')
+                    if not pares:
+                        continue
+                    # em lotes: pede até LOTE_PEDIDOS exportações e baixa todas juntas. Não precisa saber qual cartão é de quem:
+                    # cada arquivo traz o operador nas linhas e o tipo no cabeçalho; repetir um arquivo também não duplica (chave)
+                    arquivos = []
+                    for k in range(0, len(pares), LOTE_PEDIDOS):
+                        lote = pares[k:k + LOTE_PEDIDOS]
+                        total = s.total_atividades(url_ativ)
+                        pedidos = 0
+                        for usr, acao in lote:
+                            for tentativa in (1, 2):
+                                try:
+                                    st = s.solicitar(url_acoes, usr, acao, periodo)
+                                    if st == 'vazio':
+                                        log(f'· {usr} · {acao}: sem registros no período')
+                                    else:
+                                        pedidos += 1
+                                        log(f'→ {usr} · {acao}: pedido')
+                                    break
+                                except Bloqueio:
+                                    raise
+                                except Exception as e:
+                                    s.foto(f'{usr}_{acao}_{tentativa}')
+                                    if tentativa == 2:
+                                        log(f'✗ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
+                                        erros += 1
+                            pausa(2, 4)
+                        if pedidos:
+                            novos_arq = s.baixar_novas(url_ativ, total, pedidos, len(arquivos) + 1)
+                            if len(novos_arq) < pedidos:
+                                erros += 1
+                            arquivos += novos_arq
+                    log(f'{loja}: {len(arquivos)} arquivo(s) baixado(s).')
+                    if a.modo == 'teste':   # mede o tempo e confere os arquivos, sem mandar nada para o portal
+                        linhas = 0
+                        for arq in arquivos:
+                            try:
+                                rr = ler_relatorio(arq, '', loja)
+                                linhas += len(rr['linhas'])
+                                log(f'✓ {arq.name}: {rr["tipo"] or "vazio"}, {len(rr["linhas"])} linha(s)')
+                            except Exception as e:
+                                log(f'✗ {arq.name}: {e}')
+                                erros += 1
+                        msg = f'TESTE {loja}: {len(pares)} combinações usuário × ação, {len(arquivos)} arquivo(s), {linhas} linha(s) lidas, {(time.time() - t0) / 60:.1f} min (nada foi enviado ao portal)'
+                    else:
+                        r, e = subir(arquivos, ini, fim, loja)
+                        resumo += r
+                        erros += e
+                        msg = f'{loja}: {len(pares)} combinações, {len(arquivos)} arquivo(s), {(time.time() - t0) / 60:.1f} min'
+                    log(msg)
+                    resumo.append(msg)
+                except Bloqueio as e:   # para esta loja e segue para a próxima
+                    log(f'✗ {loja} PAROU: {e}')
+                    s.foto('bloqueio')
+                    erros += 1
+                finally:
+                    ctx.close()
+            nav.close()
+
+    (SAIDA / 'log.txt').write_text('\n'.join(_log_linhas), encoding='utf-8')
+    resumo_md = os.environ.get('GITHUB_STEP_SUMMARY')
+    if resumo_md:
+        with open(resumo_md, 'a', encoding='utf-8') as f:
+            f.write(f'## Robô Seenc · {periodo} ({ini} a {fim})\n\n' + ('\n'.join(f'- {m}' for m in resumo) or '_nada carregado_') +
+                    f'\n\n**{"✗ " + str(erros) + " erro(s): veja o log e o artefato saida" if erros else "✓ sem erros"}**\n')
+    return 1 if erros else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
