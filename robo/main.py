@@ -214,15 +214,20 @@ def main() -> int:
                         continue
                     # em lotes: pede até LOTE_PEDIDOS exportações e baixa todas juntas. Não precisa saber qual cartão é de quem:
                     # cada arquivo traz o operador nas linhas e o tipo no cabeçalho; repetir um arquivo também não duplica (chave)
-                    arquivos = []
+                    arquivos, falhas_seguidas = [], 0
                     for k in range(0, len(pares), LOTE_PEDIDOS):
+                        if falhas_seguidas >= 4:   # o mesmo passo falhando sempre: é a tela que mudou, não adianta gastar minutos
+                            break
                         lote = pares[k:k + LOTE_PEDIDOS]
                         total = s.total_atividades(url_ativ)
                         pedidos = 0
                         for usr, acao in lote:
+                            if falhas_seguidas >= 4:
+                                break
                             for tentativa in (1, 2):
                                 try:
                                     st = s.solicitar(url_acoes, usr, acao, periodo)
+                                    falhas_seguidas = 0
                                     if st == 'vazio':
                                         log(f'· {usr} · {acao}: sem registros no período')
                                     else:
@@ -236,6 +241,7 @@ def main() -> int:
                                     if tentativa == 2:
                                         log(f'✗ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
                                         erros += 1
+                                        falhas_seguidas += 1
                                     if tentativa == 1:   # na 2ª tentativa recarrega a tela do zero
                                         s.p.goto(url_ativ, wait_until='domcontentloaded')
                             pausa(1, 2)
@@ -244,6 +250,8 @@ def main() -> int:
                             if len(novos_arq) < pedidos:
                                 erros += 1
                             arquivos += novos_arq
+                    if falhas_seguidas >= 4:
+                        log(f'✗ {loja}: {falhas_seguidas} pedidos seguidos falharam. Parei esta loja para não gastar minutos (veja os prints em erros/).')
                     log(f'{loja}: {len(arquivos)} arquivo(s) baixado(s).')
                     if a.modo == 'teste':   # mede o tempo e confere os arquivos, sem mandar nada para o portal
                         linhas = 0

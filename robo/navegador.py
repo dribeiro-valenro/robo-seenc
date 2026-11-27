@@ -125,6 +125,24 @@ class Seenc:
         return (self._visivel(self.p.locator(xp)) or self._visivel(self.p.get_by_label(rotulo, exact=True))
                 or self._visivel(self.p.get_by_role('combobox', name=rotulo)) or self._visivel(self.p.get_by_placeholder(rotulo, exact=True)))
 
+    def _clicar(self, loc: Locator) -> None:
+        """Clique que não esbarra nas etiquetas flutuantes do Seenc (tooltip "Usuário" fica em cima do meio da opção da lista).
+
+        Tira o mouse de cima dos campos, clica perto da borda esquerda e, se algo ainda estiver na frente, manda o clique direto no elemento.
+        """
+        try:
+            self.p.mouse.move(2, 2)
+        except Exception:
+            pass
+        try:
+            box = loc.bounding_box(timeout=5000)
+            if box:
+                loc.click(position={'x': min(14, box['width'] / 2), 'y': box['height'] / 2}, timeout=6000)
+            else:
+                loc.click(timeout=6000)
+        except PwTimeout:
+            loc.dispatch_event('click')
+
     @staticmethod
     def _valor(campo: Locator) -> str:
         try:
@@ -156,7 +174,7 @@ class Seenc:
         op = self._opcao(nome)
         if not op:
             raise RuntimeError(f'"{nome}" não apareceu na lista de Usuário (o nome tem de ser igual ao do Seenc)')
-        op.click()
+        self._clicar(op)
 
     def escolher_acao(self, acao: str) -> None:
         """Select "Ação": abre a lista e escolhe."""
@@ -165,13 +183,13 @@ class Seenc:
             raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_ACAO}"')
         if self._valor(campo).lower() == acao.lower():
             return
-        campo.click()
+        self._clicar(campo)
         pausa(0.6, 1.2)
         op = self._opcao(acao)
         if not op:
             self.p.keyboard.press('Escape')
             raise RuntimeError(f'"{acao}" não está na lista de Ação')
-        op.click()
+        self._clicar(op)
 
     def escolher_periodo(self, periodo: str) -> None:
         """Campo "Período" (só leitura): abre o painel, clica no período pronto e em Confirmar."""
@@ -179,16 +197,16 @@ class Seenc:
         campo = self._campo(SEL.ROTULO_PERIODO)
         if not campo:
             raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_PERIODO}"')
-        campo.click()
+        self._clicar(campo)
         pausa(0.6, 1.2)
         bt = self._visivel(self.p.get_by_role('button', name=re.compile(r'^\W*' + re.escape(texto) + r'\W*$', re.I)))
         if not bt:
             raise RuntimeError(f'O painel de Período não mostrou "{texto}"')
-        bt.click()
+        self._clicar(bt)
         pausa(0.4, 0.9)
         ok = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_CONFIRMAR_PERIODO)))
         if ok:
-            ok.click()
+            self._clicar(ok)
 
     # ---------- pedir o relatório ----------
     def solicitar(self, url_acoes: str, usuario: str, acao: str, periodo: str) -> str:
@@ -198,15 +216,17 @@ class Seenc:
             self.p.goto(url_acoes, wait_until='domcontentloaded')
             self._esperar_rede()
             self.checar_bloqueios()
-        self.escolher_usuario(usuario)
-        pausa(0.8, 1.6)
-        self.escolher_acao(acao)
-        pausa(0.8, 1.6)
-        self.escolher_periodo(periodo)
-        pausa(0.8, 1.6)
+        for etapa, fazer in (('Usuário', lambda: self.escolher_usuario(usuario)), ('Ação', lambda: self.escolher_acao(acao)),
+                             ('Período', lambda: self.escolher_periodo(periodo))):
+            try:
+                fazer()
+            except Exception as e:
+                raise RuntimeError(f'[{etapa}] {str(e).splitlines()[0]}') from None
+            pausa(0.8, 1.6)
         bt = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_FILTRAR)))
-        if bt:
-            bt.click()
+        if not bt:
+            raise RuntimeError('[Filtrar] botão não encontrado')
+        self._clicar(bt)
         time.sleep(1)
         self._esperar_rede()
         exportar = self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first
@@ -222,20 +242,20 @@ class Seenc:
                 raise RuntimeError('O filtro não terminou em 30 s (nem linhas, nem "nenhuma … encontrada")')
             time.sleep(1)
         pausa(0.8, 1.5)
-        exportar.click()
+        self._clicar(exportar)
         pausa(0.8, 1.5)
         dlg = self.p.get_by_role('dialog')
         todos = dlg.get_by_label(rx(SEL.OPCAO_TODOS))
-        (todos.first if todos.count() else dlg.get_by_text(rx(SEL.OPCAO_TODOS)).first).click()
+        self._clicar(todos.first if todos.count() else dlg.get_by_text(rx(SEL.OPCAO_TODOS)).first)
         pausa(0.5, 1.0)
-        dlg.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR_TODOS)).first.click()
+        self._clicar(dlg.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR_TODOS)).first)
         try:
             self.p.get_by_text(rx(SEL.TEXTO_SUCESSO)).first.wait_for(timeout=30000)
         except PwTimeout:
             raise RuntimeError('O Seenc não confirmou a exportação ("Exportação solicitada com sucesso" não apareceu)')
         fechar = self._visivel(self.p.get_by_role('dialog').get_by_role('button', name=rx(SEL.BOTAO_FECHAR)))
         if fechar:
-            fechar.click()
+            self._clicar(fechar)
         return 'pedido'
 
     def _esperar_rede(self) -> None:
@@ -291,7 +311,7 @@ class Seenc:
             if not (re.search(SEL.TEXTO_CONCLUIDO, txt, re.I) and bt.count() and bt.first.is_enabled()):
                 continue
             with self.p.expect_download(timeout=90000) as d:
-                bt.first.click()
+                self._clicar(bt.first)
             dl = d.value
             nome = re.sub(r'[^\w.-]+', '_', dl.suggested_filename or f'relatorio_{n0 + k}.csv')
             destino = self.saida / 'arquivos' / f'{n0 + k:03d}_{nome}'
