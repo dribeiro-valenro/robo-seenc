@@ -302,18 +302,12 @@ def main() -> int:
                     if USAR_TOTALIZADOR and alvo_tot:
                         quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini, fim, loja)
                         if quem:
-                            fora = nomes_inativos(usuarios_csv, loja)
-                            cadastrados = nomes_cadastrados(usuarios_csv, loja)
+                            # todo mundo que aparece no totalizador entra, inclusive quem está com ativo=N ou já saiu da empresa:
+                            # a avaliação histórica precisa de tudo que tem registro (o N só vale para Inventários, que não tem totalizador)
                             pares = [(u, ac) for u, ac in pares if ac not in quem]   # essas ações passam a vir do totalizador
                             for ac in alvo_tot:
-                                if ac not in quem:
-                                    continue
-                                for u in sorted(quem[ac], key=str.lower):
-                                    if u.lower() in fora:
-                                        continue
+                                for u in sorted(quem.get(ac, ()), key=str.lower):
                                     pares.append((u, ac))
-                                    if u.lower() not in cadastrados:
-                                        log(f'⚠ {loja}: {u} trabalhou em {ac} e não está no usuarios.csv (entrou assim mesmo)')
                             ordem = {x: i for i, x in enumerate(ACOES_SEENC)}
                             pares = sorted(dict.fromkeys(pares), key=lambda p: (ordem.get(p[1], 99), p[0].lower()))
                     log(f'{loja}: {len(pares)} pedido(s) a fazer (usuário × ação).')
