@@ -222,15 +222,25 @@ def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fi
     (as ações que faltarem continuam pelo usuarios.csv: o totalizador economiza, mas não pode impedir a coleta)."""
     from .navegador import Bloqueio, pausa
     meses = meses_do_periodo(ini, fim)
+    nao_confirmados = s.tot_velhos = []   # ações cujo totalizador não foi gerado agora (usa um de antes + usuarios.csv)
     try:
-        total = s.total_atividades(url_ativ)
-        pedidos = 0
         for ac in acoes:
             for ano, mes in meses:
-                # se precisou clicar 2 vezes, pode ter saído um cartão a mais: baixa todos (repetido não atrapalha)
-                pedidos += s.solicitar_totalizador(url_exp, TOTALIZADORES[ac], MESES[mes - 1], ano)
+                try:
+                    s.solicitar_totalizador(url_exp, TOTALIZADORES[ac], MESES[mes - 1], ano)
+                    s.esperados += 1   # se precisou de 2 cliques e saiu um cartão a mais, ele é baixado depois e ignorado
+                except Bloqueio:
+                    raise
+                except Exception as e:
+                    # o Seenc não gera de novo um relatório igual ao que já foi pedido há pouco: procura o que já existe
+                    s.foto(f'totalizador_{ac}')
+                    log(f'· {loja} · {TOTALIZADORES[ac]} {MESES[mes - 1]}: {str(e).splitlines()[0][:200]}. Vou procurar um já gerado.')
+                    nao_confirmados.append(ac)
                 pausa(1, 2)
-        arqs = s.baixar_novas(url_ativ, total, pedidos, 1, espera_max_s=300, pasta='totalizadores')   # o conteúdo é validado em ler_totalizador
+        arqs = s.baixar_novas(url_ativ, 1, espera_max_s=300, pasta='totalizadores') if s.esperados else []
+        if nao_confirmados:
+            # o texto exato do cartão do totalizador não é conhecido: pega os que não são de "Ações de usuários" e o conteúdo decide
+            arqs += s.baixar_por_texto(url_ativ, r'operador|relat[oó]rio|expedi', 50, 'totalizadores', limite=3 * len(meses) + 3, nao=r'A[cç][oõ]es de usu')
     except Bloqueio:
         raise
     except Exception as e:
@@ -324,12 +334,15 @@ def main() -> int:
                         pares = [(u, ac) for u, ac in pares if ac.lower() in so_acoes]
                     alvo_tot = [ac for ac in TOTALIZADORES if not so_acoes or ac.lower() in so_acoes]
                     atrasados: list[Path] = []   # exportações de execuções anteriores que chegaram junto com os totalizadores
+                    s.iniciar_contagem(url_ativ)   # a partir daqui, todo cartão novo em Minhas atividades é nosso (ou atrasado de antes)
                     if USAR_TOTALIZADOR and alvo_tot:
                         quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini, fim, loja, atrasados)
                         if quem:
                             # todo mundo que aparece no totalizador entra, inclusive quem está com ativo=N ou já saiu da empresa:
                             # a avaliação histórica precisa de tudo que tem registro (o N só vale para Inventários, que não tem totalizador)
-                            pares = [(u, ac) for u, ac in pares if ac not in quem]   # essas ações passam a vir do totalizador
+                            # essas ações passam a vir do totalizador; se ele é de mais cedo (o Seenc não gerou de novo), soma com o usuarios.csv
+                            velhos = set(getattr(s, 'tot_velhos', []))
+                            pares = [(u, ac) for u, ac in pares if ac not in quem or ac in velhos]
                             lista = {n.lower() for n in no_seenc}
                             for ac in alvo_tot:
                                 for u in sorted(quem.get(ac, ()), key=str.lower):
@@ -349,7 +362,6 @@ def main() -> int:
                         if falhas_seguidas >= 4:   # o mesmo passo falhando sempre: é a tela que mudou, não adianta gastar minutos
                             break
                         lote = pares[k:k + LOTE_PEDIDOS]
-                        total = s.total_atividades(url_ativ)
                         pedidos = 0
                         for usr, acao in lote:
                             if falhas_seguidas >= 4:
@@ -364,6 +376,7 @@ def main() -> int:
                                         log(f'· {usr} · {acao}: sem registros no período')
                                     else:
                                         pedidos += 1
+                                        s.esperados += 1
                                         log(f'→ {usr} · {acao}: pedido')
                                     break
                                 except Bloqueio:
@@ -385,10 +398,15 @@ def main() -> int:
                                         s.p.goto(url_ativ, wait_until='domcontentloaded')
                             pausa(1, 2)
                         if pedidos:
-                            novos_arq = s.baixar_novas(url_ativ, total, pedidos, len(arquivos) + 1)
-                            if len(novos_arq) < pedidos:
-                                erros += 1
-                            arquivos += novos_arq
+                            arquivos += s.baixar_novas(url_ativ, len(arquivos) + 1)
+                    if s.faltando():   # exportações pesadas (ex.: conferência do mês) que ainda estavam na fila do Seenc
+                        log(f'{loja}: aguardando {s.faltando()} exportação(ões) que ainda estão na fila do Seenc…')
+                        arquivos += s.baixar_novas(url_ativ, len(arquivos) + 1, espera_max_s=900)
+                    if s.faltando():
+                        msg = f'✗ {loja}: {s.faltando()} exportação(ões) pedidas não chegaram a ser baixadas (o Seenc não terminou a tempo). Rode de novo este período.'
+                        log(msg)
+                        resumo.append(msg)
+                        erros += 1
                     if falhas_seguidas >= 4:
                         log(f'✗ {loja}: {falhas_seguidas} pedidos seguidos falharam. Parei esta loja para não gastar minutos (veja os prints em erros/).')
                     log(f'{loja}: {len(arquivos)} arquivo(s) baixado(s).')

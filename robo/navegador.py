@@ -297,39 +297,51 @@ class Seenc:
         m = re.search(SEL.TEXTO_TOTAL, self.p.locator('body').inner_text())
         return int(m.group(1)) if m else 0
 
-    def baixar_novas(self, url_ativ: str, total_antes: int, qtd: int, n0: int, espera_max_s: int = 600, pasta: str = 'arquivos') -> list[Path]:
-        """Baixa TODOS os cartões que surgiram em Minhas atividades desde `total_antes` (até 25), quando estiverem prontos.
+    def iniciar_contagem(self, url_ativ: str) -> None:
+        """Marca quantos cartões existiam antes de pedir qualquer coisa nesta loja."""
+        self.base = self.total_atividades(url_ativ)
+        self.esperados = 0          # quantas exportações já pedimos (cada uma vira um cartão, às vezes bem depois)
+        self.ja_seq: set[int] = set()
 
-        Os cartões chegam fora de ordem e às vezes atrasados (um totalizador pode aparecer no meio do detalhado), e a lista
-        muda enquanto se baixa. Por isso: espera chegarem pelo menos `qtd`, todos Concluídos e a lista parar de mudar;
-        baixa todos os novos (inclusive atrasados de antes) e quem decide o que é cada arquivo é o CONTEÚDO (main.py).
-        Arquivo repetido (mesmo nome) é descartado.
+    def baixar_novas(self, url_ativ: str, n0: int, espera_max_s: int = 600, pasta: str = 'arquivos') -> list[Path]:
+        """Baixa os cartões que surgiram desde iniciar_contagem e ainda não foram baixados.
+
+        O Seenc só cria o cartão quando começa a processar a exportação (fila): uma exportação pesada pedida antes pode
+        aparecer depois das leves. Por isso cada cartão é identificado pela ordem de chegada (nº = total - posição na lista)
+        e o robô só para de esperar quando chegaram cartões para TODOS os pedidos feitos até aqui, estão todos prontos
+        e a lista parou de mudar. O que é cada arquivo quem decide é o conteúdo (main.py); repetido é descartado.
         """
         fim, estavel, ultimo = time.time() + espera_max_s, 0, -1
         while True:
             total = self.total_atividades(url_ativ)
-            surgiram = min(max(total - total_antes, 0), 25)
-            textos = [c.inner_text() for c in self._cards()[:surgiram]]
-            prontos = sum(1 for t in textos if re.search(SEL.TEXTO_CONCLUIDO, t, re.I) or re.search(SEL.TEXTO_ERRO, t, re.I))
+            cards = self._cards()
+            pend = [n for n in range(total, self.base, -1) if n not in self.ja_seq and total - n < len(cards)]
+            textos = {n: cards[total - n].inner_text() for n in pend}
+            prontos = sum(1 for t in textos.values() if re.search(SEL.TEXTO_CONCLUIDO, t, re.I) or re.search(SEL.TEXTO_ERRO, t, re.I))
             estavel = estavel + 1 if total == ultimo else 0
             ultimo = total
-            if (surgiram >= qtd and prontos == surgiram and estavel >= 1) or time.time() > fim:
+            chegaram = total - self.base >= self.esperados
+            if (chegaram and prontos == len(pend) and estavel >= 2) or time.time() > fim:
                 break
             time.sleep(8)
-        if surgiram < qtd or prontos < surgiram:
+        if not chegaram or prontos < len(pend):
             self.foto(f'atividades_incompletas_{n0}')
-            self.log(f'⚠ {qtd} pedida(s), {surgiram} cartão(ões) novo(s), {prontos} pronto(s) em {espera_max_s // 60} min: baixo o que ficou pronto')
+            self.log(f'⚠ {self.esperados} exportação(ões) pedida(s), {total - self.base} cartão(ões) chegaram, '
+                     f'{prontos} de {len(pend)} pronto(s) em {espera_max_s // 60} min: baixo o que ficou pronto (o resto fica para a próxima espera)')
         baixados: list[Path] = []
         (self.saida / pasta).mkdir(parents=True, exist_ok=True)
-        for k in range(surgiram):
-            # a lista pode ter mudado: relê o cartão k na hora de baixar
+        for k, n in enumerate(pend):
+            m = re.search(SEL.TEXTO_TOTAL, self.p.locator('body').inner_text())   # a lista pode ter mudado: recalcula a posição
+            pos = (int(m.group(1)) if m else total) - n
             cards = self._cards()
-            if k >= len(cards):
-                break
-            card = cards[k]
+            if pos < 0 or pos >= len(cards):
+                self.log(f'· cartão nº {n} fora da primeira página de Minhas atividades: fica para depois')
+                continue
+            card = cards[pos]
             txt = card.inner_text()
             if re.search(SEL.TEXTO_ERRO, txt, re.I):
                 self.log(f'✗ uma exportação deu erro no Seenc: {" ".join(txt.split())[:120]}')
+                self.ja_seq.add(n)
                 continue
             bt = card.get_by_role('button', name=SEL.BOTAO_BAIXAR)
             if not (re.search(SEL.TEXTO_CONCLUIDO, txt, re.I) and bt.count() and bt.first.is_enabled()):
@@ -337,9 +349,10 @@ class Seenc:
             with self.p.expect_download(timeout=90000) as d:
                 self._clicar(bt.first)
             dl = d.value
-            nome = re.sub(r'[^\w.-]+', '_', dl.suggested_filename or f'relatorio_{n0 + k}.csv')
+            nome = re.sub(r'[^\w.-]+', '_', dl.suggested_filename or f'relatorio_{n}.csv')
             destino = self.saida / pasta / f'{n0 + k:03d}_{nome}'
             dl.save_as(destino)
+            self.ja_seq.add(n)
             impressao = hashlib.sha1(destino.read_bytes()).hexdigest()   # o mesmo cartão baixado duas vezes: descarta
             if impressao in self.ja_baixados:
                 destino.unlink(missing_ok=True)
@@ -348,6 +361,37 @@ class Seenc:
             baixados.append(destino)
             pausa(1.0, 2.0)
         return baixados
+
+    def baixar_por_texto(self, url_ativ: str, padrao: str, n0: int, pasta: str, limite: int = 4, nao: str = '') -> list[Path]:
+        """Baixa os cartões já prontos (1ª página) cujo texto bate com `padrao` — ex.: um totalizador gerado mais cedo."""
+        self.abrir_atividades(url_ativ)
+        baixados: list[Path] = []
+        (self.saida / pasta).mkdir(parents=True, exist_ok=True)
+        for k, card in enumerate(self._cards()):
+            if len(baixados) >= limite:
+                break
+            txt = card.inner_text()
+            if not re.search(padrao, txt, re.I) or (nao and re.search(nao, txt, re.I)) or not re.search(SEL.TEXTO_CONCLUIDO, txt, re.I):
+                continue
+            bt = card.get_by_role('button', name=SEL.BOTAO_BAIXAR)
+            if not (bt.count() and bt.first.is_enabled()):
+                continue
+            with self.p.expect_download(timeout=90000) as d:
+                self._clicar(bt.first)
+            dl = d.value
+            destino = self.saida / pasta / f'{n0 + k:03d}_{re.sub(r"[^\w.-]+", "_", dl.suggested_filename or "relatorio.csv")}'
+            dl.save_as(destino)
+            impressao = hashlib.sha1(destino.read_bytes()).hexdigest()
+            if impressao in self.ja_baixados:
+                destino.unlink(missing_ok=True)
+                continue
+            self.ja_baixados.add(impressao)
+            baixados.append(destino)
+            pausa(1.0, 2.0)
+        return baixados
+
+    def faltando(self) -> int:
+        return max(self.esperados - len(self.ja_seq), 0)
 
     def _cards(self) -> list[Locator]:
         """Cartões de Minhas atividades, do mais novo para o mais antigo (um por barra de progresso)."""
@@ -404,7 +448,10 @@ class Seenc:
                 break
             except PwTimeout:
                 if tentativa == 2:
-                    raise RuntimeError('[Totalizador] o Seenc não confirmou ("Relatório solicitado com sucesso" não apareceu)') from None
+                    aviso = ' '.join(t.strip() for t in self.p.locator('[role="alert"], [role="status"], .MuiSnackbar-root, .MuiAlert-message').all_inner_texts() if t.strip())[:160]
+                    self.p.keyboard.press('Escape')
+                    raise RuntimeError('[Totalizador] o Seenc não confirmou ("Relatório solicitado com sucesso" não apareceu)'
+                                       + (f'; aviso na tela: "{aviso}"' if aviso else '')) from None
         fechar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_FECHAR)))
         if fechar:
             self._clicar(fechar)
