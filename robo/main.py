@@ -127,20 +127,29 @@ def meses_do_periodo(ini: str, fim: str) -> list[tuple[int, int]]:
     return out
 
 
-def ler_totalizador(arq: Path, ini: str, fim: str) -> tuple[str, set[str]]:
+def ler_totalizador(arq: Path, ini: str, fim: str, meses: list | None = None) -> tuple[str, set[str]]:
     """Qual ação é (pelo nome do arquivo ou pela 3ª coluna) e quem teve registro entre ini e fim."""
     from .leitor import dia_seenc, ler_tabela
     tab = ler_tabela(arq)
     if not tab:
         return '', set()
-    cab = [sem_acento(c) for c in tab[0]]
+    cab = [sem_acento(c) for c in tab[0] if str(c).strip()]
     nome = sem_acento(arq.name)
-    pistas = nome + ' ' + ' '.join(cab[2:])
+    # totalizador = "Dia; Usuário; <contagem>". Qualquer outra coisa (ex.: uma exportação de Ações de usuários que caiu aqui) é recusada
+    i_dia = next((i for i, c in enumerate(cab) if c in ('dia', 'data')), -1)
+    i_usr = next((i for i, c in enumerate(cab) if c in ('usuario', 'operador')), -1)
+    if len(cab) > 4 or i_dia < 0 or i_usr < 0 or 'acoes-usuario' in nome:
+        raise ValueError(f'não é um totalizador (colunas: {", ".join(tab[0][:6])}…)')
+    m = re.search(r'relatorio-(separacao|alocacao|conferencia)-operador', nome)
+    pistas = (m.group(1) if m else '') + ' ' + ' '.join(cab[i_usr + 1:])
     acao = ('Separações' if re.search(r'separa', pistas) else 'Alocações' if re.search(r'aloca', pistas)
             else 'Conferência para expedição' if re.search(r'confer', pistas) else '')
-    i_dia = next((i for i, c in enumerate(cab) if c.startswith('dia') or c.startswith('data')), 0)
-    i_usr = next((i for i, c in enumerate(cab) if c.startswith('usuario') or c.startswith('operador')), 1)
     pessoas = set()
+    if meses:   # totalizador de outro mês (cartão antigo de outra execução) não serve: sairia "ninguém trabalhou"
+        no_arq = {str(dia_seenc(l[i_dia]) or '')[:7] for l in tab[1:] if len(l) > i_dia and dia_seenc(l[i_dia])}
+        pedidos = {f'{a:04d}-{m:02d}' for a, m in meses}
+        if no_arq and not (no_arq & pedidos):
+            raise ValueError(f'totalizador de outro mês ({", ".join(sorted(no_arq))})')
     for l in tab[1:]:
         if len(l) <= max(i_dia, i_usr):
             continue
@@ -155,6 +164,14 @@ def ler_totalizador(arq: Path, ini: str, fim: str) -> tuple[str, set[str]]:
     return acao, pessoas
 
 
+def eh_totalizador(arq: Path) -> bool:
+    try:
+        ler_totalizador(arq, '0000-00-00', '9999-99-99')
+        return True
+    except Exception:
+        return False
+
+
 def nomes_inativos(arq: Path, loja: str) -> set[str]:
     return {' '.join(str(r.get('usuario', '')).split()).lower() for r in csv.DictReader(io.StringIO(ler_texto(arq)), delimiter=';')
             if str(r.get('loja', '')).strip().upper() == loja and str(r.get('ativo', 'S')).strip().upper() not in ('S', 'SIM', '1', 'X')}
@@ -166,6 +183,9 @@ def subir(arquivos: list[Path], ini: str, fim: str, loja_fixa: str = '') -> tupl
     grupos: dict[tuple[str, str], list[dict]] = {}
     resumo, erros = [], 0
     for arq in arquivos:
+        if eh_totalizador(arq):
+            log(f'· {arq.name}: totalizador que chegou atrasado (ignorado)')
+            continue
         try:
             r = ler_relatorio(arq, loja_padrao, loja_fixa)
         except Exception as e:   # um arquivo ruim não derruba os outros
@@ -197,7 +217,7 @@ def subir(arquivos: list[Path], ini: str, fim: str, loja_fixa: str = '') -> tupl
     return resumo, erros
 
 
-def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fim: str, loja: str) -> dict[str, set[str]]:
+def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fim: str, loja: str, extras: list) -> dict[str, set[str]]:
     """Pede os totalizadores, baixa e devolve {ação: pessoas com registro no período}. Se falhar, devolve o que conseguiu
     (as ações que faltarem continuam pelo usuarios.csv: o totalizador economiza, mas não pode impedir a coleta)."""
     from .navegador import Bloqueio, pausa
@@ -210,7 +230,7 @@ def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fi
                 # se precisou clicar 2 vezes, pode ter saído um cartão a mais: baixa todos (repetido não atrapalha)
                 pedidos += s.solicitar_totalizador(url_exp, TOTALIZADORES[ac], MESES[mes - 1], ano)
                 pausa(1, 2)
-        arqs = s.baixar_novas(url_ativ, total, pedidos, 1, espera_max_s=300, pasta='totalizadores')
+        arqs = s.baixar_novas(url_ativ, total, pedidos, 1, espera_max_s=300, pasta='totalizadores')   # o conteúdo é validado em ler_totalizador
     except Bloqueio:
         raise
     except Exception as e:
@@ -219,10 +239,13 @@ def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fi
         return {}
     quem: dict[str, set[str]] = {}
     for arq in arqs:
+        if not eh_totalizador(arq):   # é uma exportação de Ações de usuários que chegou atrasada (dado válido)
+            extras.append(arq)
+            continue
         try:
-            ac, pessoas = ler_totalizador(arq, ini, fim)
+            ac, pessoas = ler_totalizador(arq, ini, fim, meses)
         except Exception as e:
-            log(f'⚠ {arq.name}: não consegui ler o totalizador ({e})')
+            log(f'· {arq.name}: ignorado ({e})')
             continue
         if ac in acoes:
             quem.setdefault(ac, set()).update(pessoas)
@@ -274,6 +297,7 @@ def main() -> int:
                 try:
                     s.login(url_login, usuario, senha)
                     usuarios_csv = RAIZ / 'config' / 'usuarios.csv'
+                    no_seenc: list[str] = []
                     try:   # aviso de gente nova no Seenc que ninguém pôs no usuarios.csv (não é erro: só avisa)
                         no_seenc = s.usuarios_do_seenc(url_acoes)
                         conhecidos = nomes_cadastrados(usuarios_csv, loja)
@@ -299,14 +323,19 @@ def main() -> int:
                     if so_acoes:   # rodada parcial do meio do dia: só as ações pedidas (ex.: Separações)
                         pares = [(u, ac) for u, ac in pares if ac.lower() in so_acoes]
                     alvo_tot = [ac for ac in TOTALIZADORES if not so_acoes or ac.lower() in so_acoes]
+                    atrasados: list[Path] = []   # exportações de execuções anteriores que chegaram junto com os totalizadores
                     if USAR_TOTALIZADOR and alvo_tot:
-                        quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini, fim, loja)
+                        quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini, fim, loja, atrasados)
                         if quem:
                             # todo mundo que aparece no totalizador entra, inclusive quem está com ativo=N ou já saiu da empresa:
                             # a avaliação histórica precisa de tudo que tem registro (o N só vale para Inventários, que não tem totalizador)
                             pares = [(u, ac) for u, ac in pares if ac not in quem]   # essas ações passam a vir do totalizador
+                            lista = {n.lower() for n in no_seenc}
                             for ac in alvo_tot:
                                 for u in sorted(quem.get(ac, ()), key=str.lower):
+                                    if lista and u.lower() not in lista:   # só quem existe na lista de Usuário do Seenc
+                                        log(f'⚠ {loja} · {ac}: "{u}" está no totalizador mas não na lista de Usuário do Seenc (conta excluída?). Pulado.')
+                                        continue
                                     pares.append((u, ac))
                             ordem = {x: i for i, x in enumerate(ACOES_SEENC)}
                             pares = sorted(dict.fromkeys(pares), key=lambda p: (ordem.get(p[1], 99), p[0].lower()))
@@ -315,7 +344,7 @@ def main() -> int:
                         continue
                     # em lotes: pede até LOTE_PEDIDOS exportações e baixa todas juntas. Não precisa saber qual cartão é de quem:
                     # cada arquivo traz o operador nas linhas e o tipo no cabeçalho; repetir um arquivo também não duplica (chave)
-                    arquivos, falhas_seguidas, sem_exportar = [], 0, set()
+                    arquivos, falhas_seguidas, sem_exportar = list(atrasados), 0, set()
                     for k in range(0, len(pares), LOTE_PEDIDOS):
                         if falhas_seguidas >= 4:   # o mesmo passo falhando sempre: é a tela que mudou, não adianta gastar minutos
                             break
@@ -366,6 +395,9 @@ def main() -> int:
                     if a.modo == 'teste':   # mede o tempo e confere os arquivos, sem mandar nada para o portal
                         linhas = 0
                         for arq in arquivos:
+                            if eh_totalizador(arq):
+                                log(f'· {arq.name}: totalizador que chegou atrasado (ignorado)')
+                                continue
                             try:
                                 rr = ler_relatorio(arq, '', loja)
                                 linhas += len(rr['linhas'])

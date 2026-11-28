@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import random
+import hashlib
 import re
 import time
 from pathlib import Path
@@ -38,6 +39,7 @@ def pausa(a: float = 2.5, b: float = 5.0) -> None:
 class Seenc:
     def __init__(self, page: Page, saida: Path, log):
         self.p, self.saida, self.log = page, saida, log
+        self.ja_baixados: set[str] = set()   # impressão (sha1) dos arquivos já baixados nesta execução (descarta repetidos)
         (saida / 'erros').mkdir(parents=True, exist_ok=True)
         (saida / 'arquivos').mkdir(parents=True, exist_ok=True)
 
@@ -296,26 +298,36 @@ class Seenc:
         return int(m.group(1)) if m else 0
 
     def baixar_novas(self, url_ativ: str, total_antes: int, qtd: int, n0: int, espera_max_s: int = 600, pasta: str = 'arquivos') -> list[Path]:
-        """Espera as `qtd` exportações pedidas aparecerem no topo de Minhas atividades, Concluídas, e baixa todas.
+        """Baixa TODOS os cartões que surgiram em Minhas atividades desde `total_antes` (até 25), quando estiverem prontos.
 
-        Não importa qual cartão é de qual usuário: o arquivo traz o operador em cada linha e o tipo pelo cabeçalho.
-        Se o tempo acabar, baixa as que ficaram prontas e avisa das que faltaram.
+        Os cartões chegam fora de ordem e às vezes atrasados (um totalizador pode aparecer no meio do detalhado), e a lista
+        muda enquanto se baixa. Por isso: espera chegarem pelo menos `qtd`, todos Concluídos e a lista parar de mudar;
+        baixa todos os novos (inclusive atrasados de antes) e quem decide o que é cada arquivo é o CONTEÚDO (main.py).
+        Arquivo repetido (mesmo nome) é descartado.
         """
-        fim = time.time() + espera_max_s
+        fim, estavel, ultimo = time.time() + espera_max_s, 0, -1
         while True:
             total = self.total_atividades(url_ativ)
-            novas = min(max(total - total_antes, 0), qtd)
-            cards = self._cards()[:novas]
-            textos = [c.inner_text() for c in cards]
+            surgiram = min(max(total - total_antes, 0), 25)
+            textos = [c.inner_text() for c in self._cards()[:surgiram]]
             prontos = sum(1 for t in textos if re.search(SEL.TEXTO_CONCLUIDO, t, re.I) or re.search(SEL.TEXTO_ERRO, t, re.I))
-            if (novas == qtd and prontos == qtd) or time.time() > fim:
+            estavel = estavel + 1 if total == ultimo else 0
+            ultimo = total
+            if (surgiram >= qtd and prontos == surgiram and estavel >= 1) or time.time() > fim:
                 break
             time.sleep(8)
-        if novas < qtd or prontos < novas:
+        if surgiram < qtd or prontos < surgiram:
             self.foto(f'atividades_incompletas_{n0}')
-            self.log(f'⚠ {qtd} pedida(s), {novas} apareceram, {prontos} terminaram em {espera_max_s // 60} min: baixo o que ficou pronto')
+            self.log(f'⚠ {qtd} pedida(s), {surgiram} cartão(ões) novo(s), {prontos} pronto(s) em {espera_max_s // 60} min: baixo o que ficou pronto')
         baixados: list[Path] = []
-        for k, (card, txt) in enumerate(zip(cards, textos)):
+        (self.saida / pasta).mkdir(parents=True, exist_ok=True)
+        for k in range(surgiram):
+            # a lista pode ter mudado: relê o cartão k na hora de baixar
+            cards = self._cards()
+            if k >= len(cards):
+                break
+            card = cards[k]
+            txt = card.inner_text()
             if re.search(SEL.TEXTO_ERRO, txt, re.I):
                 self.log(f'✗ uma exportação deu erro no Seenc: {" ".join(txt.split())[:120]}')
                 continue
@@ -326,9 +338,13 @@ class Seenc:
                 self._clicar(bt.first)
             dl = d.value
             nome = re.sub(r'[^\w.-]+', '_', dl.suggested_filename or f'relatorio_{n0 + k}.csv')
-            (self.saida / pasta).mkdir(parents=True, exist_ok=True)
             destino = self.saida / pasta / f'{n0 + k:03d}_{nome}'
             dl.save_as(destino)
+            impressao = hashlib.sha1(destino.read_bytes()).hexdigest()   # o mesmo cartão baixado duas vezes: descarta
+            if impressao in self.ja_baixados:
+                destino.unlink(missing_ok=True)
+                continue
+            self.ja_baixados.add(impressao)
             baixados.append(destino)
             pausa(1.0, 2.0)
         return baixados
