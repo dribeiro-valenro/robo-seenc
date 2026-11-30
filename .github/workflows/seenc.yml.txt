@@ -1,0 +1,96 @@
+name: Robô Seenc · Ações de usuários
+
+on:
+  schedule:
+    # horários em UTC (= Brasília + 3h) · o GitHub pode atrasar de 5 a 30 min
+    - cron: '37 21 * * *'         # fechamento: todo dia 18:37, todas as ações (a operação vai até 18h no máximo; sábado/domingo sem movimento = só confere e sai)
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: 'completo = pede, baixa e sobe · teste = pede e baixa, mede o tempo, NÃO sobe · diagnostico = só fotografa as telas'
+        type: choice
+        options: [completo, teste, diagnostico]
+        default: completo
+      acoes:
+        description: 'Ações (parcial = só Separações)'
+        type: choice
+        options: [todas, parcial]
+        default: todas
+      periodo:
+        description: 'Período (personalizado = usa os campos De e Até abaixo)'
+        type: choice
+        options: [ontem, hoje, ultimos_7, ultimos_15, semana_atual, semana_anterior, mes_atual, mes_anterior, personalizado]
+        default: hoje
+      de:
+        description: 'De (só no personalizado) · dd/mm/aaaa, ex.: 01/09/2026'
+        required: false
+        default: ''
+      ate:
+        description: 'Até (só no personalizado) · dd/mm/aaaa · vazio = hoje · máx. 6 meses por vez'
+        required: false
+        default: ''
+      lojas:
+        description: 'Lojas (separadas por vírgula)'
+        default: 'DIGOS,CACAL,DROSA'
+
+concurrency:
+  group: robo-seenc
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  robo:
+    # as 3 lojas rodam ao mesmo tempo, cada uma com o seu login: o fechamento leva ~15-20 min em vez de ~1 h
+    strategy:
+      fail-fast: false
+      matrix:
+        loja: [DIGOS, CACAL, DROSA]
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.periodo == 'personalizado' && 300 || 90 }}   # personalizado de vários meses demora mais (cada mês ~15-30 min por loja)
+    env:
+      LIGADA: ${{ contains(format(',{0},', inputs.lojas || 'DIGOS,CACAL,DROSA'), format(',{0},', matrix.loja)) }}
+    steps:
+      - if: env.LIGADA == 'true'
+        uses: actions/checkout@v4
+      - if: env.LIGADA == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - if: env.LIGADA == 'true'
+        run: pip install -r requirements.txt
+      - if: env.LIGADA == 'true'
+        run: python -m playwright install --with-deps chromium
+      - name: Rodar o robô
+        if: env.LIGADA == 'true'
+        env:
+          MODO: ${{ inputs.modo || 'completo' }}
+          PERIODO: ${{ inputs.periodo || vars.PERIODO_AGENDADO || 'hoje' }}
+          PERIODO_DE: ${{ inputs.de }}
+          PERIODO_ATE: ${{ inputs.ate }}
+          SEENC_URL_LOGIN: ${{ vars.SEENC_URL_LOGIN }}
+          SEENC_URL_ACOES: ${{ vars.SEENC_URL_ACOES }}
+          SEENC_URL_ATIVIDADES: ${{ vars.SEENC_URL_ATIVIDADES }}
+          ROBO_LOTE: ${{ vars.ROBO_LOTE }}
+          ROBO_ACOES: ${{ inputs.acoes == 'parcial' && 'Separações' || '' }}
+          ROBO_LOJAS: ${{ matrix.loja }}
+          PORTAL_API_URL: ${{ vars.PORTAL_API_URL }}
+          SEENC_USUARIO_DIGOS: ${{ secrets.SEENC_USUARIO_DIGOS }}
+          SEENC_SENHA_DIGOS: ${{ secrets.SEENC_SENHA_DIGOS }}
+          SEENC_USUARIO_CACAL: ${{ secrets.SEENC_USUARIO_CACAL }}
+          SEENC_SENHA_CACAL: ${{ secrets.SEENC_SENHA_CACAL }}
+          SEENC_USUARIO_DROSA: ${{ secrets.SEENC_USUARIO_DROSA }}
+          SEENC_SENHA_DROSA: ${{ secrets.SEENC_SENHA_DROSA }}
+          PORTAL_ROBO_SECRET: ${{ secrets.PORTAL_ROBO_SECRET }}
+          PORTAL_CHAVE_PUBLICA: ${{ secrets.PORTAL_CHAVE_PUBLICA }}
+        run: python -m robo.main
+      - name: Guardar prints e log (3 dias)
+        if: always() && env.LIGADA == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: saida-${{ matrix.loja }}-${{ github.run_number }}
+          path: saida/
+          retention-days: 3
+          if-no-files-found: ignore
