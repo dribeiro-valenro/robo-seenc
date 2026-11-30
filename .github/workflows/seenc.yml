@@ -17,10 +17,18 @@ on:
         options: [todas, parcial]
         default: todas
       periodo:
-        description: 'Período'
+        description: 'Período (personalizado = usa os campos De e Até abaixo)'
         type: choice
-        options: [ontem, hoje, ultimos_7, ultimos_15, semana_atual, semana_anterior, mes_atual, mes_anterior]
+        options: [ontem, hoje, ultimos_7, ultimos_15, semana_atual, semana_anterior, mes_atual, mes_anterior, personalizado]
         default: hoje
+      de:
+        description: 'De (só no personalizado) · dd/mm/aaaa, ex.: 01/09/2026'
+        required: false
+        default: ''
+      ate:
+        description: 'Até (só no personalizado) · dd/mm/aaaa · vazio = hoje · máx. 6 meses por vez'
+        required: false
+        default: ''
       lojas:
         description: 'Lojas (separadas por vírgula)'
         default: 'DIGOS,CACAL,DROSA'
@@ -40,7 +48,7 @@ jobs:
       matrix:
         loja: [DIGOS, CACAL, DROSA]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.periodo == 'personalizado' && 300 || 90 }}   # personalizado de vários meses demora mais (cada mês ~15-30 min por loja)
     env:
       LIGADA: ${{ contains(format(',{0},', inputs.lojas || 'DIGOS,CACAL,DROSA'), format(',{0},', matrix.loja)) }}
     steps:
@@ -60,6 +68,8 @@ jobs:
         env:
           MODO: ${{ inputs.modo || 'completo' }}
           PERIODO: ${{ inputs.periodo || vars.PERIODO_AGENDADO || 'hoje' }}
+          PERIODO_DE: ${{ inputs.de }}
+          PERIODO_ATE: ${{ inputs.ate }}
           SEENC_URL_LOGIN: ${{ vars.SEENC_URL_LOGIN }}
           SEENC_URL_ACOES: ${{ vars.SEENC_URL_ACOES }}
           SEENC_URL_ATIVIDADES: ${{ vars.SEENC_URL_ATIVIDADES }}
