@@ -199,8 +199,127 @@ class Seenc:
             raise RuntimeError(f'"{acao}" não está na lista de Ação')
         self._clicar(op)
 
+    # ---------- período personalizado (calendário do painel de Período) ----------
+    def _meses_visiveis(self) -> list[tuple[float, int, int, Locator]]:
+        """Rótulos "Setembro 2026" / "Outubro 2026" do calendário aberto, da esquerda para a direita: (x, ano, mês, rótulo)."""
+        nomes = '|'.join(SEL.MESES_CALENDARIO)
+        loc = self.p.get_by_text(re.compile(rf'^\s*({nomes})\s+(\d{{4}})\s*$', re.I))
+        out = []
+        for i in range(min(loc.count(), 8)):
+            el = loc.nth(i)
+            if not el.is_visible():
+                continue
+            m = re.match(rf'^\s*({nomes})\s+(\d{{4}})', el.inner_text().strip(), re.I)
+            box = el.bounding_box()
+            if m and box:
+                mes = [x.lower() for x in SEL.MESES_CALENDARIO].index(m.group(1).lower()) + 1
+                out.append((box['x'], int(m.group(2)), mes, el))
+        return sorted(out, key=lambda t: t[0])
+
+    def _painel_calendario(self, rotulo: Locator) -> Locator:
+        """O painel aberto: o primeiro ancestral do rótulo do mês que também tem o botão Confirmar."""
+        return rotulo.locator('xpath=ancestor::*[.//button[contains(normalize-space(.), "Confirmar")]][1]')
+
+    def _seta(self, painel: Locator, lado: str) -> Locator | None:
+        """Setas ‹ › do calendário: botões sem texto; a da esquerda volta um mês, a da direita avança."""
+        bts = painel.locator('button')
+        cand = []
+        for i in range(min(bts.count(), 80)):
+            b = bts.nth(i)
+            try:
+                if not b.is_visible() or (b.inner_text() or '').strip():
+                    continue
+                box = b.bounding_box()
+                if box and box['width'] < 70:
+                    cand.append((box['x'], b))
+            except Exception:
+                continue
+        # só as setas que ficam na altura dos rótulos dos meses
+        meses = self._meses_visiveis()
+        if meses:
+            y0 = meses[0][3].bounding_box()['y']
+            cand = [(x, b) for x, b in cand if abs((b.bounding_box() or {'y': -999})['y'] - y0) < 40]
+        if not cand:
+            return None
+        cand.sort(key=lambda t: t[0])
+        return cand[0][1] if lado == 'ant' else cand[-1][1]
+
+    def _clicar_dia(self, painel: Locator, dia: int, coluna: int) -> None:
+        """Clica no número do dia no mês da esquerda (coluna 0) ou da direita (coluna 1). O calendário não mostra dias de outros meses."""
+        meses = self._meses_visiveis()
+        meio = (meses[0][0] + meses[1][0]) / 2 + 40 if len(meses) > 1 else None
+        loc = painel.locator(f'xpath=.//*[normalize-space(text())="{dia}"]')
+        alvo = []
+        for i in range(min(loc.count(), 20)):
+            el = loc.nth(i)
+            try:
+                box = el.bounding_box() if el.is_visible() else None
+            except Exception:
+                box = None
+            if box and box['width'] < 70:
+                alvo.append((box['x'], el))
+        alvo.sort(key=lambda t: t[0])
+        if meio is not None:
+            alvo = [t for t in alvo if (t[0] < meio) == (coluna == 0)]
+        if not alvo:
+            raise RuntimeError(f'Não achei o dia {dia} no calendário')
+        el = alvo[0][1]
+        try:
+            self.p.mouse.move(2, 2)
+            el.click(timeout=6000)
+        except Exception:
+            el.dispatch_event('click')
+        pausa(0.4, 0.9)
+
+    def escolher_datas(self, ini: str, fim: str) -> None:
+        """Período personalizado: abre o painel, anda com as setas até o mês do início, clica no dia inicial e no final e confirma.
+        ini/fim em aaaa-mm-dd (o robô pede um mês de cada vez, então os dois dias ficam no mesmo mês ou no mês ao lado)."""
+        (ai, mi, di), (af, mf, df) = (tuple(int(x) for x in ini.split('-')), tuple(int(x) for x in fim.split('-')))
+        campo = self._campo(SEL.ROTULO_PERIODO)
+        if not campo:
+            raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_PERIODO}"')
+        self._clicar(campo)
+        pausa(0.6, 1.2)
+        meses = self._meses_visiveis()
+        if not meses:
+            self.foto('calendario_sem_mes')
+            raise RuntimeError('O painel de Período não mostrou o calendário (rótulo "Mês aaaa")')
+        painel = self._painel_calendario(meses[0][3])
+        for _ in range(60):   # anda até o mês do início ficar à esquerda
+            _, a, m, _r = self._meses_visiveis()[0]
+            dif = (ai * 12 + mi) - (a * 12 + m)
+            if dif == 0:
+                break
+            seta = self._seta(painel, 'ant' if dif < 0 else 'prox')
+            if not seta:
+                self.foto('calendario_sem_seta')
+                raise RuntimeError('Não achei as setas ‹ › do calendário')
+            self._clicar(seta)
+            pausa(0.3, 0.6)
+        else:
+            raise RuntimeError(f'O calendário não chegou em {SEL.MESES_CALENDARIO[mi - 1]} {ai}')
+        self._clicar_dia(painel, di, 0)
+        col = (af * 12 + mf) - (ai * 12 + mi)
+        if col > 1:
+            raise RuntimeError('Período personalizado maior que 2 meses num pedido só (o robô divide por mês)')
+        self._clicar_dia(painel, df, col)
+        ok = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_CONFIRMAR_PERIODO)))
+        if not ok:
+            raise RuntimeError('Não achei o botão Confirmar do período')
+        self._clicar(ok)
+        pausa(0.5, 1.0)
+        # confere o que ficou no campo (ex.: "01/09/2026 - 30/09/2026")
+        v, esp = self._valor(campo), (f'{di:02d}/{mi:02d}/{ai}', f'{df:02d}/{mf:02d}/{af}')
+        if not all(x in v for x in esp) and not (ini == fim and esp[0] in v):
+            self.foto('calendario_valor')
+            raise RuntimeError(f'O campo Período ficou "{v}", esperado {esp[0]} - {esp[1]}')
+
     def escolher_periodo(self, periodo: str) -> None:
-        """Campo "Período" (só leitura): abre o painel, clica no período pronto e em Confirmar."""
+        """Campo "Período" (só leitura): abre o painel, clica no período pronto e em Confirmar.
+        "datas:aaaa-mm-dd:aaaa-mm-dd" = período personalizado pelo calendário."""
+        if periodo.startswith('datas:'):
+            _, a, b = periodo.split(':')
+            return self.escolher_datas(a, b)
         texto = SEL.PERIODOS[periodo]
         campo = self._campo(SEL.ROTULO_PERIODO)
         if not campo:

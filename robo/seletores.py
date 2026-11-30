@@ -34,6 +34,8 @@ PERIODOS = {
     'mes_atual': 'Mês atual',
     'mes_anterior': 'Mês anterior',
 }
+# Período personalizado: o calendário do mesmo painel mostra 2 meses ("Setembro 2026" e "Outubro 2026") com setas ‹ ›
+MESES_CALENDARIO = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
 
 # Minhas atividades (cartões: "Exportação de pedidos de separação" · Concluído · Expira em … · botão Baixar arquivo)
 BOTAO_ATUALIZAR = r'^\W*Atualizar\W*$'

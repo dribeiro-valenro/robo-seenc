@@ -10,6 +10,7 @@ Configuração por variáveis de ambiente (Secrets/Variables do GitHub):
   SEENC_USUARIO_DIGOS / SEENC_SENHA_DIGOS, ..._CACAL, ..._DROSA (cada loja tem o seu Seenc: muda só o login)
   ROBO_LOJAS (padrão DIGOS,CACAL,DROSA), PORTAL_API_URL, PORTAL_ROBO_SECRET, PORTAL_CHAVE_PUBLICA
   PERIODO: um dos períodos prontos do Seenc (hoje, ontem, ultimos_7, ultimos_15, semana_atual, semana_anterior, mes_atual, mes_anterior)
+           ou personalizado (datas em PERIODO_DE / PERIODO_ATE, dd/mm/aaaa; o robô pede um mês de cada vez pelo calendário)
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import re
 import os
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -55,8 +56,48 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
+def data_br(t: str):
+    """Aceita 01/09/2026, 1/9/2026 ou 2026-09-01."""
+    t = (t or '').strip()
+    for f in ('%d/%m/%Y', '%Y-%m-%d', '%d-%m-%Y'):
+        try:
+            return datetime.strptime(t, f).date()
+        except ValueError:
+            pass
+    raise SystemExit(f'Data inválida: "{t}" (use dd/mm/aaaa, ex.: 01/09/2026)')
+
+
+def periodo_personalizado() -> tuple[str, str]:
+    """PERIODO = personalizado: as datas vêm de PERIODO_DE e PERIODO_ATE (campos "De" e "Até" do Run workflow)."""
+    hoje = datetime.now(ZoneInfo('America/Sao_Paulo')).date()
+    de, ate = data_br(os.environ.get('PERIODO_DE', '')), data_br(os.environ.get('PERIODO_ATE', '') or hoje.isoformat())
+    if ate < de:
+        de, ate = ate, de
+    if ate > hoje:
+        ate = hoje
+    if (ate - de).days > 185:
+        raise SystemExit('Período personalizado de no máximo 186 dias (6 meses) por execução: divida em duas rodadas.')
+    return de.isoformat(), ate.isoformat()
+
+
+def blocos_mensais(ini: str, fim: str) -> list[tuple[str, str]]:
+    """Divide o período em pedaços de no máximo um mês do calendário (o totalizador do Seenc é por mês e exportação menor fica pronta antes)."""
+    a, b, out = date.fromisoformat(ini), date.fromisoformat(fim), []
+    while a <= b:
+        prox = (a.replace(day=28) + timedelta(days=4)).replace(day=1)
+        f = min(b, prox - timedelta(days=1))
+        out.append((a.isoformat(), f.isoformat()))
+        a = prox
+    return out
+
+
 def periodo_datas(periodo: str) -> tuple[str, str]:
     """As datas que o período pronto do Seenc cobre (para registrar a carga no portal)."""
+    if periodo.startswith('datas:'):
+        _, a, b = periodo.split(':')
+        return a, b
+    if periodo == 'personalizado':
+        return periodo_personalizado()
     hoje = datetime.now(ZoneInfo('America/Sao_Paulo')).date()
     seg = hoje - timedelta(days=hoje.weekday())   # o Seenc mostra a semana de domingo a sábado; a carga aceita qualquer intervalo
     dom = hoje - timedelta(days=(hoje.weekday() + 1) % 7)
@@ -274,6 +315,8 @@ def main() -> int:
     SAIDA.mkdir(exist_ok=True)
     periodo = os.environ.get('PERIODO', 'hoje').strip() or 'hoje'
     ini, fim = periodo_datas(periodo)
+    # período personalizado: pede um mês do calendário de cada vez, escolhendo as datas no calendário do Seenc
+    blocos = [(f'datas:{a}:{b}', a, b) for a, b in blocos_mensais(ini, fim)] if periodo == 'personalizado' else [(periodo, ini, fim)]
     log(f'Modo {a.modo} · período {periodo} ({ini} a {fim})' + (f' · só {os.environ["ROBO_ACOES"]}' if os.environ.get('ROBO_ACOES', '').strip() else ''))
     erros = 0
     resumo: list[str] = []
@@ -328,109 +371,113 @@ def main() -> int:
                     if a.modo == 'diagnostico':
                         s.diagnostico({'1_acoes_usuarios': url_acoes, '2_minhas_atividades': url_ativ})
                         continue
-                    pares = ler_usuarios(usuarios_csv, loja)
-                    so_acoes = [x.strip().lower() for x in os.environ.get('ROBO_ACOES', '').split(',') if x.strip()]
-                    if so_acoes:   # rodada parcial do meio do dia: só as ações pedidas (ex.: Separações)
-                        pares = [(u, ac) for u, ac in pares if ac.lower() in so_acoes]
-                    alvo_tot = [ac for ac in TOTALIZADORES if not so_acoes or ac.lower() in so_acoes]
-                    atrasados: list[Path] = []   # exportações de execuções anteriores que chegaram junto com os totalizadores
-                    s.iniciar_contagem(url_ativ)   # a partir daqui, todo cartão novo em Minhas atividades é nosso (ou atrasado de antes)
-                    if USAR_TOTALIZADOR and alvo_tot:
-                        quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini, fim, loja, atrasados)
-                        if quem:
-                            # todo mundo que aparece no totalizador entra, inclusive quem está com ativo=N ou já saiu da empresa:
-                            # a avaliação histórica precisa de tudo que tem registro (o N só vale para Inventários, que não tem totalizador)
-                            # essas ações passam a vir do totalizador; se ele é de mais cedo (o Seenc não gerou de novo), soma com o usuarios.csv
-                            velhos = set(getattr(s, 'tot_velhos', []))
-                            pares = [(u, ac) for u, ac in pares if ac not in quem or ac in velhos]
-                            lista = {n.lower() for n in no_seenc}
-                            for ac in alvo_tot:
-                                for u in sorted(quem.get(ac, ()), key=str.lower):
-                                    if lista and u.lower() not in lista:   # só quem existe na lista de Usuário do Seenc
-                                        log(f'⚠ {loja} · {ac}: "{u}" está no totalizador mas não na lista de Usuário do Seenc (conta excluída?). Pulado.')
-                                        continue
-                                    pares.append((u, ac))
-                            ordem = {x: i for i, x in enumerate(ACOES_SEENC)}
-                            pares = sorted(dict.fromkeys(pares), key=lambda p: (ordem.get(p[1], 99), p[0].lower()))
-                    log(f'{loja}: {len(pares)} pedido(s) a fazer (usuário × ação).')
-                    if not pares:
-                        continue
-                    # em lotes: pede até LOTE_PEDIDOS exportações e baixa todas juntas. Não precisa saber qual cartão é de quem:
-                    # cada arquivo traz o operador nas linhas e o tipo no cabeçalho; repetir um arquivo também não duplica (chave)
-                    arquivos, falhas_seguidas, sem_exportar = list(atrasados), 0, set()
-                    for k in range(0, len(pares), LOTE_PEDIDOS):
-                        if falhas_seguidas >= 4:   # o mesmo passo falhando sempre: é a tela que mudou, não adianta gastar minutos
-                            break
-                        lote = pares[k:k + LOTE_PEDIDOS]
-                        pedidos = 0
-                        for usr, acao in lote:
-                            if falhas_seguidas >= 4:
+                    for periodo_b, ini_b, fim_b in blocos:   # período personalizado: um mês de cada vez (presets: um bloco só)
+                        rot_b = f' · {ini_b[8:]}/{ini_b[5:7]} a {fim_b[8:]}/{fim_b[5:7]}/{fim_b[:4]}' if len(blocos) > 1 else ''
+                        if rot_b:
+                            log(f'----- {loja}{rot_b} -----')
+                        pares = ler_usuarios(usuarios_csv, loja)
+                        so_acoes = [x.strip().lower() for x in os.environ.get('ROBO_ACOES', '').split(',') if x.strip()]
+                        if so_acoes:   # rodada parcial do meio do dia: só as ações pedidas (ex.: Separações)
+                            pares = [(u, ac) for u, ac in pares if ac.lower() in so_acoes]
+                        alvo_tot = [ac for ac in TOTALIZADORES if not so_acoes or ac.lower() in so_acoes]
+                        atrasados: list[Path] = []   # exportações de execuções anteriores que chegaram junto com os totalizadores
+                        s.iniciar_contagem(url_ativ)   # a partir daqui, todo cartão novo em Minhas atividades é nosso (ou atrasado de antes)
+                        if USAR_TOTALIZADOR and alvo_tot:
+                            quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini_b, fim_b, loja, atrasados)
+                            if quem:
+                                # todo mundo que aparece no totalizador entra, inclusive quem está com ativo=N ou já saiu da empresa:
+                                # a avaliação histórica precisa de tudo que tem registro (o N só vale para Inventários, que não tem totalizador)
+                                # essas ações passam a vir do totalizador; se ele é de mais cedo (o Seenc não gerou de novo), soma com o usuarios.csv
+                                velhos = set(getattr(s, 'tot_velhos', []))
+                                pares = [(u, ac) for u, ac in pares if ac not in quem or ac in velhos]
+                                lista = {n.lower() for n in no_seenc}
+                                for ac in alvo_tot:
+                                    for u in sorted(quem.get(ac, ()), key=str.lower):
+                                        if lista and u.lower() not in lista:   # só quem existe na lista de Usuário do Seenc
+                                            log(f'⚠ {loja} · {ac}: "{u}" está no totalizador mas não na lista de Usuário do Seenc (conta excluída?). Pulado.')
+                                            continue
+                                        pares.append((u, ac))
+                                ordem = {x: i for i, x in enumerate(ACOES_SEENC)}
+                                pares = sorted(dict.fromkeys(pares), key=lambda p: (ordem.get(p[1], 99), p[0].lower()))
+                        log(f'{loja}{rot_b}: {len(pares)} pedido(s) a fazer (usuário × ação).')
+                        if not pares:
+                            continue
+                        # em lotes: pede até LOTE_PEDIDOS exportações e baixa todas juntas. Não precisa saber qual cartão é de quem:
+                        # cada arquivo traz o operador nas linhas e o tipo no cabeçalho; repetir um arquivo também não duplica (chave)
+                        arquivos, falhas_seguidas, sem_exportar = list(atrasados), 0, set()
+                        for k in range(0, len(pares), LOTE_PEDIDOS):
+                            if falhas_seguidas >= 4:   # o mesmo passo falhando sempre: é a tela que mudou, não adianta gastar minutos
                                 break
-                            if acao in sem_exportar:
-                                continue
-                            for tentativa in (1, 2):
+                            lote = pares[k:k + LOTE_PEDIDOS]
+                            pedidos = 0
+                            for usr, acao in lote:
+                                if falhas_seguidas >= 4:
+                                    break
+                                if acao in sem_exportar:
+                                    continue
+                                for tentativa in (1, 2):
+                                    try:
+                                        st = s.solicitar(url_acoes, usr, acao, periodo_b)
+                                        falhas_seguidas = 0
+                                        if st == 'vazio':
+                                            log(f'· {usr} · {acao}: sem registros no período')
+                                        else:
+                                            pedidos += 1
+                                            s.esperados += 1
+                                            log(f'→ {usr} · {acao}: pedido')
+                                        break
+                                    except Bloqueio:
+                                        raise
+                                    except SemExportar as e:
+                                        sem_exportar.add(acao)
+                                        msg = f'⚠ {loja} · {acao}: {e}. Pulei esta ação (as linhas existem no Seenc, mas não dá para baixar).'
+                                        log(msg)
+                                        resumo.append(msg)
+                                        s.foto(f'sem_exportar_{acao}')
+                                        break
+                                    except Exception as e:
+                                        s.foto(f'{usr}_{acao}_{tentativa}')
+                                        if tentativa == 2:
+                                            log(f'✗ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
+                                            erros += 1
+                                            falhas_seguidas += 1
+                                        if tentativa == 1:   # na 2ª tentativa recarrega a tela do zero
+                                            s.p.goto(url_ativ, wait_until='domcontentloaded')
+                                pausa(1, 2)
+                            if pedidos:
+                                arquivos += s.baixar_novas(url_ativ, len(arquivos) + 1)
+                        if s.faltando():   # exportações pesadas (ex.: conferência do mês) que ainda estavam na fila do Seenc
+                            log(f'{loja}: aguardando {s.faltando()} exportação(ões) que ainda estão na fila do Seenc…')
+                            arquivos += s.baixar_novas(url_ativ, len(arquivos) + 1, espera_max_s=900)
+                        if s.faltando():
+                            msg = f'✗ {loja}: {s.faltando()} exportação(ões) pedidas não chegaram a ser baixadas (o Seenc não terminou a tempo). Rode de novo este período.'
+                            log(msg)
+                            resumo.append(msg)
+                            erros += 1
+                        if falhas_seguidas >= 4:
+                            log(f'✗ {loja}: {falhas_seguidas} pedidos seguidos falharam. Parei esta loja para não gastar minutos (veja os prints em erros/).')
+                        log(f'{loja}: {len(arquivos)} arquivo(s) baixado(s).')
+                        if a.modo == 'teste':   # mede o tempo e confere os arquivos, sem mandar nada para o portal
+                            linhas = 0
+                            for arq in arquivos:
+                                if eh_totalizador(arq):
+                                    log(f'· {arq.name}: totalizador que chegou atrasado (ignorado)')
+                                    continue
                                 try:
-                                    st = s.solicitar(url_acoes, usr, acao, periodo)
-                                    falhas_seguidas = 0
-                                    if st == 'vazio':
-                                        log(f'· {usr} · {acao}: sem registros no período')
-                                    else:
-                                        pedidos += 1
-                                        s.esperados += 1
-                                        log(f'→ {usr} · {acao}: pedido')
-                                    break
-                                except Bloqueio:
-                                    raise
-                                except SemExportar as e:
-                                    sem_exportar.add(acao)
-                                    msg = f'⚠ {loja} · {acao}: {e}. Pulei esta ação (as linhas existem no Seenc, mas não dá para baixar).'
-                                    log(msg)
-                                    resumo.append(msg)
-                                    s.foto(f'sem_exportar_{acao}')
-                                    break
+                                    rr = ler_relatorio(arq, '', loja)
+                                    linhas += len(rr['linhas'])
+                                    log(f'✓ {arq.name}: {rr["tipo"] or "vazio"}, {len(rr["linhas"])} linha(s)')
                                 except Exception as e:
-                                    s.foto(f'{usr}_{acao}_{tentativa}')
-                                    if tentativa == 2:
-                                        log(f'✗ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
-                                        erros += 1
-                                        falhas_seguidas += 1
-                                    if tentativa == 1:   # na 2ª tentativa recarrega a tela do zero
-                                        s.p.goto(url_ativ, wait_until='domcontentloaded')
-                            pausa(1, 2)
-                        if pedidos:
-                            arquivos += s.baixar_novas(url_ativ, len(arquivos) + 1)
-                    if s.faltando():   # exportações pesadas (ex.: conferência do mês) que ainda estavam na fila do Seenc
-                        log(f'{loja}: aguardando {s.faltando()} exportação(ões) que ainda estão na fila do Seenc…')
-                        arquivos += s.baixar_novas(url_ativ, len(arquivos) + 1, espera_max_s=900)
-                    if s.faltando():
-                        msg = f'✗ {loja}: {s.faltando()} exportação(ões) pedidas não chegaram a ser baixadas (o Seenc não terminou a tempo). Rode de novo este período.'
+                                    log(f'✗ {arq.name}: {e}')
+                                    erros += 1
+                            msg = f'TESTE {loja}{rot_b}: {len(pares)} combinações usuário × ação, {len(arquivos)} arquivo(s), {linhas} linha(s) lidas, {(time.time() - t0) / 60:.1f} min (nada foi enviado ao portal)'
+                        else:
+                            r, e = subir(arquivos, ini_b, fim_b, loja)
+                            resumo += r
+                            erros += e
+                            msg = f'{loja}{rot_b}: {len(pares)} combinações, {len(arquivos)} arquivo(s), {(time.time() - t0) / 60:.1f} min'
                         log(msg)
                         resumo.append(msg)
-                        erros += 1
-                    if falhas_seguidas >= 4:
-                        log(f'✗ {loja}: {falhas_seguidas} pedidos seguidos falharam. Parei esta loja para não gastar minutos (veja os prints em erros/).')
-                    log(f'{loja}: {len(arquivos)} arquivo(s) baixado(s).')
-                    if a.modo == 'teste':   # mede o tempo e confere os arquivos, sem mandar nada para o portal
-                        linhas = 0
-                        for arq in arquivos:
-                            if eh_totalizador(arq):
-                                log(f'· {arq.name}: totalizador que chegou atrasado (ignorado)')
-                                continue
-                            try:
-                                rr = ler_relatorio(arq, '', loja)
-                                linhas += len(rr['linhas'])
-                                log(f'✓ {arq.name}: {rr["tipo"] or "vazio"}, {len(rr["linhas"])} linha(s)')
-                            except Exception as e:
-                                log(f'✗ {arq.name}: {e}')
-                                erros += 1
-                        msg = f'TESTE {loja}: {len(pares)} combinações usuário × ação, {len(arquivos)} arquivo(s), {linhas} linha(s) lidas, {(time.time() - t0) / 60:.1f} min (nada foi enviado ao portal)'
-                    else:
-                        r, e = subir(arquivos, ini, fim, loja)
-                        resumo += r
-                        erros += e
-                        msg = f'{loja}: {len(pares)} combinações, {len(arquivos)} arquivo(s), {(time.time() - t0) / 60:.1f} min'
-                    log(msg)
-                    resumo.append(msg)
                 except Bloqueio as e:   # para esta loja e segue para a próxima
                     log(f'✗ {loja} PAROU: {e}')
                     s.foto('bloqueio')
