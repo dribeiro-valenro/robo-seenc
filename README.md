@@ -9,6 +9,7 @@ Pede em lotes de até 10 e baixa os 10 cartões novos do topo. Os cartões não 
 cada arquivo traz o operador em todas as linhas e o tipo no cabeçalho, e o portal grava por chave (baixar um arquivo a mais não duplica).
 Ele conta os cartões antes e depois (paginação "1 - 25 de N"), então só baixa os que surgiram depois dos pedidos.
 Para o modo mais conservador, um de cada vez, crie a Variable `ROBO_LOTE` = `1`.
+Antes, pede os **totalizadores** de Central de relatórios › Expedição (Separação, Alocação e Conferência por operador, de todos os usuários) e pede o detalhado dessas 3 ações para **todos** que aparecem lá no período (inclusive quem está com N ou já saiu da empresa: tudo que tem registro entra). Movimentações e Inventários (sem totalizador) seguem o `usuarios.csv`. Se o totalizador falhar, o robô segue pelo `usuarios.csv`. Para desligar: Variable `ROBO_TOTALIZADOR` = `0`.
 **Não chama nenhum endpoint interno do Seenc** e não contorna captcha, 2FA
 nem bloqueio do Cloudflare: se aparecer algum, ele para e avisa.
 
@@ -18,7 +19,7 @@ nem bloqueio do Cloudflare: se aparecer algum, ele para e avisa.
 ## Arquivos
 | Arquivo | Para quê |
 |---|---|
-| `config/usuarios.csv` | Quem entra no robô: `loja;usuario;acoes;ativo` (loja = DIGOS, CACAL ou DROSA). Nome **igual ao da lista do Seenc**; ações separadas por vírgula, com o nome da tela (Separações, Movimentações, Alocações, Inventários, Conferência para expedição), ou **`Todas`**. `ativo` = S/N. Cadastre também quem **não** interessa (administrativo, ex-funcionário) com `N`: todo dia o robô compara com a lista de Usuário do Seenc e avisa no resumo quem está no Seenc e não está no arquivo (gente nova cujos dados não estão vindo). É o único arquivo que você mantém. |
+| `config/usuarios.csv` | Quem entra no robô: `loja;usuario;acoes;ativo` (loja = DIGOS, CACAL ou DROSA). Nome **igual ao da lista do Seenc**; ações separadas por vírgula, com o nome da tela (Separações, Alocações, Inventários, Conferência para expedição), ou **`Todas`**. Movimentações fica de fora: o Seenc não exporta essa ação pela tela. `ativo` = S/N (vale só para Inventários: Separações, Alocações e Conferência vêm do totalizador e trazem todo mundo). Cadastre também quem **não** interessa (administrativo, ex-funcionário) com `N`: todo dia o robô compara com a lista de Usuário do Seenc e avisa no resumo quem está no Seenc e não está no arquivo (gente nova cujos dados não estão vindo). É o único arquivo que você mantém. |
 | `robo/seletores.py` | Os textos da tela que o robô procura. Se a Weesu mudar a tela, ajusta-se aqui. |
 | `robo/navegador.py` | O robô de navegador (login, pedir, coletar, diagnóstico). |
 | `robo/leitor.py` | Lê o .xlsx/.csv igual à tela Dados do Seenc (mesma chave: não duplica com as cargas manuais). |
@@ -26,7 +27,7 @@ nem bloqueio do Cloudflare: se aparecer algum, ele para e avisa.
 | `.github/workflows/seenc.yml` | Agenda (18:37) e o botão "Run workflow" (parcial, teste, diagnóstico). |
 
 ## Configuração (uma vez)
-1. **Supabase › Edge Functions › Secrets**: crie `OPERACOES_ROBO_SECRET` com uma senha longa e aleatória (mínimo 24 caracteres). Publique a `operacoes-api` nova.
+1. **Supabase › Edge Functions › Secrets**: crie `OPERACOES_ROBO_SECRET` com uma senha (o mesmo valor do PORTAL_ROBO_SECRET do GitHub). Publique a `operacoes-api` nova.
 2. **GitHub › este repositório › Settings › Secrets and variables › Actions**
    - *Secrets*: o login do robô em cada Seenc (cada loja tem o seu; muda só o login): `SEENC_USUARIO_DIGOS`, `SEENC_SENHA_DIGOS`, `SEENC_USUARIO_CACAL`, `SEENC_SENHA_CACAL`, `SEENC_USUARIO_DROSA`, `SEENC_SENHA_DROSA`; `PORTAL_ROBO_SECRET` (o mesmo valor do passo 1); `PORTAL_CHAVE_PUBLICA` (a chave pública/anon do Supabase).
    - *Variables*: `PORTAL_API_URL` = `https://tmfhizqwrznlqvdndeig.supabase.co/functions/v1/operacoes-api`. Opcionais: `ROBO_LOTE` (padrão 10; 1 = um por vez) e as URLs do Seenc, que já vêm no código (`https://wms.seenc.com.br/login`, `.../app/relatorios/acoes-de-usuarios`, `.../app/minhas-atividades`); só crie `SEENC_URL_*` se a Weesu mudar o endereço.
@@ -46,5 +47,6 @@ Depois, rode **completo** com período **ontem** e confira em *Indicadores › D
 - Para mudar o horário, edite a linha `cron` do `.github/workflows/seenc.yml` (em UTC: horário de Brasília + 3h). Para mudar o período do agendamento, crie a Variable `PERIODO_AGENDADO`.
 - Se der erro, o GitHub manda e-mail; o resumo fica na própria execução e os prints de cada falha ficam nos artefatos `saida-<LOJA>-N` (3 dias). As 3 lojas rodam ao mesmo tempo, cada uma num job.
 - Para recarregar um período: *Run workflow* com um dos períodos prontos do Seenc (últimos 7/15 dias, semana ou mês anterior…). Para rodar uma loja só, troque o campo *Lojas*.
+- **Período específico (meses anteriores, histórico):** *Run workflow* com Período = **personalizado** e preencha **De** e **Até** (dd/mm/aaaa; Até vazio = hoje). O robô divide em meses do calendário e, para cada mês, faz o mesmo que você faz à mão: abre o calendário do campo Período, volta com a seta até o mês, clica no dia inicial e no final e confirma. Máximo de 6 meses por execução; cada mês leva ~15-30 min por loja (as 3 lojas rodam juntas). Comece com um mês e uma loja para medir os minutos.
 - Se uma loja falhar (ex.: senha trocada), as outras continuam.
 - O GitHub pausa agendamentos de repositório sem nenhuma alteração por 60 dias: se isso acontecer, é só reativar em Actions.
