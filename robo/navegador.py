@@ -20,6 +20,13 @@ from playwright.sync_api import Locator, Page, TimeoutError as PwTimeout
 from . import seletores as SEL
 
 
+def normal(t: str) -> str:
+    """Sem acento, minúsculo e com um espaço só (para comparar nomes)."""
+    import unicodedata
+    t = unicodedata.normalize('NFKD', str(t or '')).encode('ascii', 'ignore').decode()
+    return ' '.join(t.lower().split())
+
+
 class UsuarioAusente(Exception):
     """O nome não aparece na lista de Usuário do Seenc (conta apagada ou nome diferente)."""
 
@@ -163,31 +170,79 @@ class Seenc:
             return (campo.inner_text() or '').strip()
 
     def _opcao(self, valor: str) -> Locator | None:
-        """Item da lista que abriu (Autocomplete e Select do Material UI usam role=option; menus, menuitem)."""
+        """Item da lista que abriu (Autocomplete e Select do Material UI usam role=option; menus, menuitem).
+        Procura SÓ dentro da lista aberta: antes, o texto solto "Expedição" casava com o menu lateral do Seenc."""
         exato = re.compile(r'^\W*' + re.escape(valor) + r'\W*$', re.I)
         for role in ('option', 'menuitem'):
             o = self._visivel(self.p.get_by_role(role, name=exato))
             if o:
                 return o
-        return self._visivel(self.p.get_by_text(valor, exact=True))
+        lista = self.p.locator('[role="listbox"], [role="presentation"] ul, .MuiAutocomplete-popper, .MuiPopover-paper, .MuiMenu-paper')
+        o = self._visivel(lista.get_by_text(valor, exact=True))
+        if o:
+            return o
+        # mesmo nome com acento/maiúscula/espaço diferente, ou nome completo que começa igual (ex.: "Matheus Queiroz" → "Matheus Queiroz Silva")
+        alvo = normal(valor)
+        ops = self.p.get_by_role('option')
+        cand = []
+        for i in range(min(ops.count(), 60)):
+            el = ops.nth(i)
+            try:
+                if not el.is_visible():
+                    continue
+                t = normal(el.inner_text())
+            except Exception:
+                continue
+            if t == alvo:
+                return el
+            if t.startswith(alvo + ' ') or alvo.startswith(t + ' '):
+                cand.append(el)
+        return cand[0] if len(cand) == 1 else None
+
+    def _opcoes_visiveis(self) -> list[str]:
+        ops, out = self.p.get_by_role('option'), []
+        for i in range(min(ops.count(), 30)):
+            try:
+                if ops.nth(i).is_visible():
+                    out.append(ops.nth(i).inner_text().strip())
+            except Exception:
+                pass
+        return out
 
     def escolher_usuario(self, nome: str) -> None:
-        """Autocomplete "Usuário": limpa, digita o nome e escolhe na lista. O campo vem preenchido com o último usado."""
+        """Autocomplete "Usuário": limpa, digita o nome e escolhe na lista. O campo vem preenchido com o último usado.
+        Confere no fim se o campo ficou com o nome certo (senão o filtro roda para a pessoa errada)."""
         campo = self._campo(SEL.ROTULO_USUARIO)
         if not campo:
             raise RuntimeError(f'Não achei o campo "{SEL.ROTULO_USUARIO}"')
-        if self._valor(campo).lower() == nome.lower():
+        if normal(self._valor(campo)) == normal(nome):
             return
-        campo.click()
-        campo.press('Control+A')
-        campo.press('Backspace')
-        campo.type(nome, delay=60)
-        pausa(1.0, 1.8)
-        op = self._opcao(nome)
+        op = None
+        for tentativa, texto in enumerate((nome, nome.split()[0] if ' ' in nome else None)):
+            if not texto:
+                continue
+            campo.click()
+            campo.press('Control+A')
+            campo.press('Backspace')
+            campo.type(texto, delay=60)
+            pausa(1.2, 2.0)
+            op = self._opcao(nome)
+            if op:
+                break
         if not op:
+            vistos = self._opcoes_visiveis()
+            if getattr(self, '_fotos_ausente', 0) < 3:   # até 3 prints por loja, para ver como o nome aparece no Seenc
+                self._fotos_ausente = getattr(self, '_fotos_ausente', 0) + 1
+                self.foto(f'usuario_ausente_{nome}')
             self.p.keyboard.press('Escape')
-            raise UsuarioAusente(f'"{nome}" não apareceu na lista de Usuário do Seenc')
+            raise UsuarioAusente(f'"{nome}" não apareceu na lista de Usuário do Seenc'
+                                 + (f' (a lista mostrou: {", ".join(vistos[:8])})' if vistos else ' (a lista ficou vazia)'))
         self._clicar(op)
+        pausa(0.4, 0.8)
+        v = self._valor(campo)
+        if not (normal(v) == normal(nome) or normal(v).startswith(normal(nome) + ' ')):
+            self.foto(f'usuario_errado_{nome}')
+            raise RuntimeError(f'O campo Usuário ficou "{v}" em vez de "{nome}"')
 
     def escolher_acao(self, acao: str) -> None:
         """Select "Ação": abre a lista e escolhe."""
