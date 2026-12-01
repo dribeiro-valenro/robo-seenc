@@ -379,6 +379,9 @@ class Seenc:
             # em algumas ações (ex.: Movimentações) o botão some quando não há linhas, em vez de ficar desabilitado
             if not carregando and exportar.count() and exportar.is_enabled(timeout=1000):
                 break
+            if self.p.get_by_text(re.compile(r'(limite\s+de|maiores\s+do\s+que|mais\s+de)\s+\d+\s+dias', re.I)).count():   # "Não é possível filtrar datas maiores do que 180 dias."
+                self.foto(f'limite_dias_{usuario}_{acao}')
+                raise RuntimeError('o Seenc recusou o período: "Não é possível filtrar datas maiores do que 180 dias" (só consulta os últimos 180 dias)')
             vazio_seguidos = vazio_seguidos + 1 if (not carregando and self.p.get_by_text(rx(SEL.TEXTO_VAZIO)).count()) else 0
             if vazio_seguidos >= limiar:   # alguns segundos seguidos sem linhas: não é o resultado antigo piscando na tela
                 if esperado:

@@ -57,6 +57,9 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
+LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
+
+
 def data_br(t: str):
     """Aceita 01/09/2026, 1/9/2026 ou 2026-09-01."""
     t = (t or '').strip()
@@ -76,6 +79,14 @@ def periodo_personalizado() -> tuple[str, str]:
         de, ate = ate, de
     if ate > hoje:
         ate = hoje
+    # o Seenc só deixa consultar "Ações de usuários" dos últimos 180 dias: o que for mais antigo que isso não existe mais em detalhe
+    limite = hoje - timedelta(days=LIMITE_SEENC_DIAS - 1)
+    if de < limite:
+        print(f'⚠ O Seenc só consulta os últimos {LIMITE_SEENC_DIAS} dias: o período começa em {limite:%d/%m/%Y} em vez de {de:%d/%m/%Y}. '
+              f'Antes disso, só os relatórios de totais por operador têm o dado.', flush=True)
+        de = limite
+        if ate < de:
+            raise SystemExit(f'Todo o período pedido tem mais de {LIMITE_SEENC_DIAS} dias: o Seenc não deixa mais consultar o detalhe.')
     if (ate - de).days > 185:
         raise SystemExit('Período personalizado de no máximo 186 dias (6 meses) por execução: divida em duas rodadas.')
     return de.isoformat(), ate.isoformat()
