@@ -36,6 +36,7 @@ ACOES_SEENC = ['Separações', 'Movimentações', 'Alocações', 'Inventários',
 SEM_EXPORTACAO = {'Movimentações'}
 # totalizadores (Central de relatórios › Expedição): dizem quem trabalhou em cada dia, de todos os usuários de uma vez.
 # Para essas 3 ações o robô só pede o detalhado de quem aparece lá (não depende do usuarios.csv; quem tem ativo=N continua de fora).
+TIPO_DA_ACAO = {'Separações': 'separacao', 'Alocações': 'alocacao', 'Inventários': 'inventario', 'Conferência para expedição': 'conferencia', 'Movimentações': 'movimentacao'}
 TOTALIZADORES = {'Separações': 'Separação por operador', 'Alocações': 'Alocação por operador', 'Conferência para expedição': 'Conferência por operador'}
 MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
 USAR_TOTALIZADOR = os.environ.get('ROBO_TOTALIZADOR', '1').strip() not in ('0', 'nao', 'não', 'N')
@@ -327,7 +328,7 @@ def main() -> int:
         resumo, erros = subir(arquivos, ini, fim)
     else:
         from playwright.sync_api import sync_playwright
-        from .navegador import Bloqueio, Seenc, SemExportar, pausa
+        from .navegador import Bloqueio, Seenc, SemExportar, UsuarioAusente, pausa
         if a.modo == 'completo' and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
             log('· Portal ainda não configurado (PORTAL_API_URL / PORTAL_ROBO_SECRET): nada foi pedido no Seenc. Rode o modo diagnostico.')
             return 0
@@ -381,21 +382,21 @@ def main() -> int:
                             pares = [(u, ac) for u, ac in pares if ac.lower() in so_acoes]
                         alvo_tot = [ac for ac in TOTALIZADORES if not so_acoes or ac.lower() in so_acoes]
                         atrasados: list[Path] = []   # exportações de execuções anteriores que chegaram junto com os totalizadores
+                        quem: dict[str, set[str]] = {}
                         s.iniciar_contagem(url_ativ)   # a partir daqui, todo cartão novo em Minhas atividades é nosso (ou atrasado de antes)
                         if USAR_TOTALIZADOR and alvo_tot:
-                            quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini_b, fim_b, loja, atrasados)
+                            quem = totalizadores(s, url_exp, url_ativ, alvo_tot, ini_b, fim_b, loja, atrasados) or {}
                             if quem:
                                 # todo mundo que aparece no totalizador entra, inclusive quem está com ativo=N ou já saiu da empresa:
                                 # a avaliação histórica precisa de tudo que tem registro (o N só vale para Inventários, que não tem totalizador)
                                 # essas ações passam a vir do totalizador; se ele é de mais cedo (o Seenc não gerou de novo), soma com o usuarios.csv
                                 velhos = set(getattr(s, 'tot_velhos', []))
                                 pares = [(u, ac) for u, ac in pares if ac not in quem or ac in velhos]
-                                lista = {n.lower() for n in no_seenc}
+                                # todos do totalizador entram, inclusive desligados. A leitura da lista de Usuário pode vir
+                                # incompleta (a lista do Seenc carrega aos poucos), então não serve para cortar ninguém:
+                                # o robô tenta; se o nome não existir no campo Usuário, avisa no resumo (não conta como erro)
                                 for ac in alvo_tot:
                                     for u in sorted(quem.get(ac, ()), key=str.lower):
-                                        if lista and u.lower() not in lista:   # só quem existe na lista de Usuário do Seenc
-                                            log(f'⚠ {loja} · {ac}: "{u}" está no totalizador mas não na lista de Usuário do Seenc (conta excluída?). Pulado.')
-                                            continue
                                         pares.append((u, ac))
                                 ordem = {x: i for i, x in enumerate(ACOES_SEENC)}
                                 pares = sorted(dict.fromkeys(pares), key=lambda p: (ordem.get(p[1], 99), p[0].lower()))
@@ -405,6 +406,8 @@ def main() -> int:
                         # em lotes: pede até LOTE_PEDIDOS exportações e baixa todas juntas. Não precisa saber qual cartão é de quem:
                         # cada arquivo traz o operador nas linhas e o tipo no cabeçalho; repetir um arquivo também não duplica (chave)
                         arquivos, falhas_seguidas, sem_exportar = list(atrasados), 0, set()
+                        st_acao: dict[str, set[str]] = {}   # por ação: 'pedido', 'vazio', 'falha' (para registrar "sem movimento")
+                        ausentes: list[str] = []
                         for k in range(0, len(pares), LOTE_PEDIDOS):
                             if falhas_seguidas >= 4:   # o mesmo passo falhando sempre: é a tela que mudou, não adianta gastar minutos
                                 break
@@ -417,8 +420,10 @@ def main() -> int:
                                     continue
                                 for tentativa in (1, 2):
                                     try:
-                                        st = s.solicitar(url_acoes, usr, acao, periodo_b)
+                                        esperado = sem_acento(usr).lower() in {sem_acento(x).lower() for x in quem.get(acao, ())}
+                                        st = s.solicitar(url_acoes, usr, acao, periodo_b, esperado)
                                         falhas_seguidas = 0
+                                        st_acao.setdefault(acao, set()).add(st)
                                         if st == 'vazio':
                                             log(f'· {usr} · {acao}: sem registros no período')
                                         else:
@@ -428,6 +433,11 @@ def main() -> int:
                                         break
                                     except Bloqueio:
                                         raise
+                                    except UsuarioAusente:
+                                        ausentes.append(f'{usr} ({acao})')
+                                        st_acao.setdefault(acao, set()).add('falha')
+                                        log(f'⚠ {usr} · {acao}: não aparece no campo Usuário do Seenc (conta apagada?). Os dados detalhados dele não dá para baixar.')
+                                        break
                                     except SemExportar as e:
                                         sem_exportar.add(acao)
                                         msg = f'⚠ {loja} · {acao}: {e}. Pulei esta ação (as linhas existem no Seenc, mas não dá para baixar).'
@@ -438,6 +448,7 @@ def main() -> int:
                                     except Exception as e:
                                         s.foto(f'{usr}_{acao}_{tentativa}')
                                         if tentativa == 2:
+                                            st_acao.setdefault(acao, set()).add('falha')
                                             log(f'✗ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
                                             erros += 1
                                             falhas_seguidas += 1
@@ -457,6 +468,10 @@ def main() -> int:
                         if falhas_seguidas >= 4:
                             log(f'✗ {loja}: {falhas_seguidas} pedidos seguidos falharam. Parei esta loja para não gastar minutos (veja os prints em erros/).')
                         log(f'{loja}: {len(arquivos)} arquivo(s) baixado(s).')
+                        if ausentes:
+                            msg = f'⚠ {loja}{rot_b}: {len(ausentes)} pessoa(s) que o campo Usuário do Seenc não oferece (dados detalhados não baixados): {", ".join(ausentes[:20])}'
+                            log(msg)
+                            resumo.append(msg)
                         if a.modo == 'teste':   # mede o tempo e confere os arquivos, sem mandar nada para o portal
                             linhas = 0
                             for arq in arquivos:
@@ -475,6 +490,20 @@ def main() -> int:
                             r, e = subir(arquivos, ini_b, fim_b, loja)
                             resumo += r
                             erros += e
+                            # ação em que TODOS os pedidos deram "sem registros": registra o período assim mesmo (carga sem linhas),
+                            # para a tela Dados do Seenc mostrar "sem movimento" em vez de "falta"
+                            vazias = [ac for ac, st in st_acao.items() if st == {'vazio'}]
+                            if vazias:
+                                portal = Portal(os.environ.get('PORTAL_API_URL', ''), os.environ.get('PORTAL_ROBO_SECRET', ''), os.environ.get('PORTAL_CHAVE_PUBLICA', ''))
+                                for ac in vazias:
+                                    try:
+                                        portal.carregar(TIPO_DA_ACAO[ac], loja, ini_b, fim_b, f'robô Seenc {ini_b}..{fim_b} (sem registros)', [])
+                                        msg = f'{TIPO_DA_ACAO[ac]} · {loja} · {ini_b} a {fim_b}: o Seenc respondeu "sem registros" para todos → registrado como sem movimento'
+                                        log('⇪ ' + msg)
+                                        resumo.append(msg)
+                                    except ErroPortal as e2:
+                                        log(f'✗ registro sem movimento {ac} {loja}: {e2}')
+                                        erros += 1
                             msg = f'{loja}{rot_b}: {len(pares)} combinações, {len(arquivos)} arquivo(s), {(time.time() - t0) / 60:.1f} min'
                         log(msg)
                         resumo.append(msg)

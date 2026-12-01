@@ -20,6 +20,10 @@ from playwright.sync_api import Locator, Page, TimeoutError as PwTimeout
 from . import seletores as SEL
 
 
+class UsuarioAusente(Exception):
+    """O nome não aparece na lista de Usuário do Seenc (conta apagada ou nome diferente)."""
+
+
 class SemExportar(Exception):
     """A tela tem linhas, mas o Seenc não oferece "Exportar planilha" para esta ação."""
 
@@ -181,7 +185,8 @@ class Seenc:
         pausa(1.0, 1.8)
         op = self._opcao(nome)
         if not op:
-            raise RuntimeError(f'"{nome}" não apareceu na lista de Usuário (o nome tem de ser igual ao do Seenc)')
+            self.p.keyboard.press('Escape')
+            raise UsuarioAusente(f'"{nome}" não apareceu na lista de Usuário do Seenc')
         self._clicar(op)
 
     def escolher_acao(self, acao: str) -> None:
@@ -303,6 +308,9 @@ class Seenc:
         if col > 1:
             raise RuntimeError('Período personalizado maior que 2 meses num pedido só (o robô divide por mês)')
         self._clicar_dia(painel, df, col)
+        if not getattr(self, '_foto_cal', False):   # 1 foto por execução com o calendário aberto (para conferir a tela real)
+            self._foto_cal = True
+            self.foto(f'calendario_{ini}_{fim}')
         ok = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_CONFIRMAR_PERIODO)))
         if not ok:
             raise RuntimeError('Não achei o botão Confirmar do período')
@@ -313,6 +321,9 @@ class Seenc:
         if not all(x in v for x in esp) and not (ini == fim and esp[0] in v):
             self.foto('calendario_valor')
             raise RuntimeError(f'O campo Período ficou "{v}", esperado {esp[0]} - {esp[1]}')
+        if getattr(self, '_ult_periodo_log', '') != v:
+            self._ult_periodo_log = v
+            self.log(f'· campo Período do Seenc: "{v}"')
 
     def escolher_periodo(self, periodo: str) -> None:
         """Campo "Período" (só leitura): abre o painel, clica no período pronto e em Confirmar.
@@ -336,8 +347,9 @@ class Seenc:
             self._clicar(ok)
 
     # ---------- pedir o relatório ----------
-    def solicitar(self, url_acoes: str, usuario: str, acao: str, periodo: str) -> str:
-        """Filtra e pede a exportação de todos os registros. Devolve 'pedido' ou 'vazio' (sem registros no período)."""
+    def solicitar(self, url_acoes: str, usuario: str, acao: str, periodo: str, esperado: bool = False) -> str:
+        """Filtra e pede a exportação de todos os registros. Devolve 'pedido' ou 'vazio' (sem registros no período).
+        esperado = o totalizador mostra que a pessoa tem registro no período: aí "vazio" é suspeito (espera mais e, se continuar, é erro)."""
         # já está na tela? só troca os filtros (sem recarregar: ~5 s a menos por pedido)
         if self.p.url.split('?')[0].rstrip('/') != url_acoes.split('?')[0].rstrip('/') or self.p.get_by_role('dialog').count():
             self.p.goto(url_acoes, wait_until='domcontentloaded')
@@ -347,6 +359,8 @@ class Seenc:
                              ('Período', lambda: self.escolher_periodo(periodo))):
             try:
                 fazer()
+            except UsuarioAusente:
+                raise
             except Exception as e:
                 raise RuntimeError(f'[{etapa}] {str(e).splitlines()[0]}') from None
             pausa(0.8, 1.6)
@@ -354,17 +368,24 @@ class Seenc:
         if not bt:
             raise RuntimeError('[Filtrar] botão não encontrado')
         self._clicar(bt)
-        time.sleep(1)
+        time.sleep(1.5)
         self._esperar_rede()
         exportar = self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first
-        fim, vazio_seguidos, sem_botao = time.time() + 30, 0, 0
+        # período longo (um mês) demora mais no Seenc: "vazio" só vale depois de alguns segundos seguidos
+        limiar = 15 if esperado else 5
+        fim, vazio_seguidos, sem_botao = time.time() + (90 if esperado else 45), 0, 0
         while True:   # o Seenc só habilita "Exportar planilha" quando o filtro trouxe linhas
             carregando = self.p.locator('.MuiBackdrop-root:visible [role="progressbar"]').count()
             # em algumas ações (ex.: Movimentações) o botão some quando não há linhas, em vez de ficar desabilitado
             if not carregando and exportar.count() and exportar.is_enabled(timeout=1000):
                 break
             vazio_seguidos = vazio_seguidos + 1 if (not carregando and self.p.get_by_text(rx(SEL.TEXTO_VAZIO)).count()) else 0
-            if vazio_seguidos >= 3:   # 3 s seguidos sem linhas: não é o resultado antigo piscando na tela
+            if vazio_seguidos >= limiar:   # alguns segundos seguidos sem linhas: não é o resultado antigo piscando na tela
+                if esperado:
+                    self.foto(f'vazio_suspeito_{usuario}_{acao}')
+                    campo = self._campo(SEL.ROTULO_PERIODO)
+                    raise RuntimeError(f'o totalizador do Seenc mostra registros de {usuario} em {acao}, mas o filtro voltou vazio '
+                                       f'(campo Período: "{self._valor(campo) if campo else "?"}")')
                 return 'vazio'
             # tem linhas ("1 - 5 de 5") e nenhum botão de exportar: esta ação não exporta pela tela
             m = re.search(SEL.TEXTO_TOTAL, self.p.locator('body').inner_text()) if not carregando and not exportar.count() else None
