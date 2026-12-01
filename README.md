@@ -9,7 +9,7 @@ Pede em lotes de até 10 e baixa os 10 cartões novos do topo. Os cartões não 
 cada arquivo traz o operador em todas as linhas e o tipo no cabeçalho, e o portal grava por chave (baixar um arquivo a mais não duplica).
 Ele conta os cartões antes e depois (paginação "1 - 25 de N"), então só baixa os que surgiram depois dos pedidos.
 Para o modo mais conservador, um de cada vez, crie a Variable `ROBO_LOTE` = `1`.
-Antes, pede os **totalizadores** de Central de relatórios › Expedição (Separação, Alocação e Conferência por operador, de todos os usuários) e pede o detalhado dessas 3 ações para **todos** que aparecem lá no período (inclusive quem está com N ou já saiu da empresa: tudo que tem registro entra). Movimentações e Inventários (sem totalizador) seguem o `usuarios.csv`. Se o totalizador falhar, o robô segue pelo `usuarios.csv`. Para desligar: Variable `ROBO_TOTALIZADOR` = `0`.
+Antes, pede os **totalizadores** de Central de relatórios › Expedição (Separação, Alocação e Conferência por operador, de todos os usuários) e pede o detalhado dessas 3 ações para **todos** que aparecem lá no período (inclusive quem está com N ou já saiu da empresa: tudo que tem registro entra). Se o nome não aparecer no campo Usuário do Seenc (conta apagada), o robô avisa no resumo da execução, sem contar como erro. Movimentações e Inventários (sem totalizador) seguem o `usuarios.csv`. Se o totalizador falhar, o robô segue pelo `usuarios.csv`. Para desligar: Variable `ROBO_TOTALIZADOR` = `0`.
 **Não chama nenhum endpoint interno do Seenc** e não contorna captcha, 2FA
 nem bloqueio do Cloudflare: se aparecer algum, ele para e avisa.
 
@@ -49,4 +49,5 @@ Depois, rode **completo** com período **ontem** e confira em *Indicadores › D
 - Para recarregar um período: *Run workflow* com um dos períodos prontos do Seenc (últimos 7/15 dias, semana ou mês anterior…). Para rodar uma loja só, troque o campo *Lojas*.
 - **Período específico (meses anteriores, histórico):** *Run workflow* com Período = **personalizado** e preencha **De** e **Até** (dd/mm/aaaa; Até vazio = hoje). O robô divide em meses do calendário e, para cada mês, faz o mesmo que você faz à mão: abre o calendário do campo Período, volta com a seta até o mês, clica no dia inicial e no final e confirma. Máximo de 6 meses por execução; cada mês leva ~15-30 min por loja (as 3 lojas rodam juntas). Comece com um mês e uma loja para medir os minutos.
 - Se uma loja falhar (ex.: senha trocada), as outras continuam.
+- Ação em que o Seenc respondeu "sem registros" para todo mundo fica registrada no portal como **sem movimento** (em vez de "falta"), para você saber que o robô passou por aquele período.
 - O GitHub pausa agendamentos de repositório sem nenhuma alteração por 60 dias: se isso acontecer, é só reativar em Actions.
