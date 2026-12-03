@@ -377,7 +377,15 @@ class Seenc:
         pausa(0.5, 1.0)
         # confere o que ficou no campo (ex.: "01/09/2026 - 30/09/2026")
         v, esp = self._valor(campo), (f'{di:02d}/{mi:02d}/{ai}', f'{df:02d}/{mf:02d}/{af}')
-        if not all(x in v for x in esp) and not (ini == fim and esp[0] in v):
+        # o Seenc troca a data de hoje por "Hoje" e a de ontem por "Ontem" (ex.: "01/12/2026 - Ontem")
+        from datetime import date, datetime, timedelta
+        from zoneinfo import ZoneInfo
+        hoje = datetime.now(ZoneInfo('America/Sao_Paulo')).date()
+        def jeitos(d: str) -> list[str]:
+            x = date.fromisoformat(d)
+            return [x.strftime('%d/%m/%Y')] + (['Hoje'] if x == hoje else []) + (['Ontem'] if x == hoje - timedelta(days=1) else [])
+        tem = lambda d: any(j.lower() in v.lower() for j in jeitos(d))
+        if not (tem(ini) and tem(fim)):
             self.foto('calendario_valor')
             raise RuntimeError(f'O campo Período ficou "{v}", esperado {esp[0]} - {esp[1]}')
         if getattr(self, '_ult_periodo_log', '') != v:
