@@ -339,7 +339,7 @@ def main() -> int:
         resumo, erros = subir(arquivos, ini, fim)
     else:
         from playwright.sync_api import sync_playwright
-        from .navegador import Bloqueio, Seenc, SemExportar, UsuarioAusente, pausa
+        from .navegador import Bloqueio, DivergeTotalizador, Seenc, SemExportar, UsuarioAusente, pausa
         if a.modo == 'completo' and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
             log('· Portal ainda não configurado (PORTAL_API_URL / PORTAL_ROBO_SECRET): nada foi pedido no Seenc. Rode o modo diagnostico.')
             return 0
@@ -419,6 +419,7 @@ def main() -> int:
                         arquivos, falhas_seguidas, sem_exportar = list(atrasados), 0, set()
                         st_acao: dict[str, set[str]] = {}   # por ação: 'pedido', 'vazio', 'falha' (para registrar "sem movimento")
                         ausentes: list[str] = []
+                        divergencias: list[str] = []
                         for k in range(0, len(pares), LOTE_PEDIDOS):
                             if falhas_seguidas >= 4:   # o mesmo passo falhando sempre: é a tela que mudou, não adianta gastar minutos
                                 break
@@ -460,9 +461,14 @@ def main() -> int:
                                         s.foto(f'{usr}_{acao}_{tentativa}')
                                         if tentativa == 2:
                                             st_acao.setdefault(acao, set()).add('falha')
-                                            log(f'✗ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
-                                            erros += 1
                                             falhas_seguidas += 1
+                                            if isinstance(e, DivergeTotalizador):
+                                                # caso isolado (1 pessoa): aviso, não erro. Muitos casos = filtro errado → vira erro no fim
+                                                divergencias.append(f'{usr} ({acao})')
+                                                log(f'⚠ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
+                                            else:
+                                                log(f'✗ {usr} · {acao}: {str(e).splitlines()[0][:200]}')
+                                                erros += 1
                                         if tentativa == 1:   # na 2ª tentativa recarrega a tela do zero
                                             s.p.goto(url_ativ, wait_until='domcontentloaded')
                                 pausa(1, 2)
@@ -479,6 +485,14 @@ def main() -> int:
                         if falhas_seguidas >= 4:
                             log(f'✗ {loja}: {falhas_seguidas} pedidos seguidos falharam. Parei esta loja para não gastar minutos (veja os prints em erros/).')
                         log(f'{loja}: {len(arquivos)} arquivo(s) baixado(s).')
+                        if divergencias:
+                            msg = (f'⚠ {loja}{rot_b}: {len(divergencias)} pessoa(s) com registro no totalizador do Seenc, mas o filtro de Ações de usuários '
+                                   f'voltou vazio (confira à mão no Seenc): {", ".join(divergencias[:20])}')
+                            log(msg)
+                            resumo.append(msg)
+                            if len(divergencias) >= 3:
+                                log(f'✗ {loja}{rot_b}: divergência em {len(divergencias)} pessoas: o filtro do Seenc pode não estar funcionando (veja os prints vazio_suspeito_*).')
+                                erros += 1
                         if ausentes:
                             msg = f'⚠ {loja}{rot_b}: {len(ausentes)} pessoa(s) que o campo Usuário do Seenc não oferece (dados detalhados não baixados): {", ".join(ausentes[:20])}'
                             log(msg)

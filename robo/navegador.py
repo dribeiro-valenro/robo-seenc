@@ -27,6 +27,10 @@ def normal(t: str) -> str:
     return ' '.join(t.lower().split())
 
 
+class DivergeTotalizador(RuntimeError):
+    """O totalizador do Seenc diz que a pessoa tem registro no período, mas o filtro de Ações de usuários voltou vazio."""
+
+
 class UsuarioAusente(Exception):
     """O nome não aparece na lista de Usuário do Seenc (conta apagada ou nome diferente)."""
 
@@ -442,7 +446,7 @@ class Seenc:
                 if esperado:
                     self.foto(f'vazio_suspeito_{usuario}_{acao}')
                     campo = self._campo(SEL.ROTULO_PERIODO)
-                    raise RuntimeError(f'o totalizador do Seenc mostra registros de {usuario} em {acao}, mas o filtro voltou vazio '
+                    raise DivergeTotalizador(f'o totalizador do Seenc mostra registros de {usuario} em {acao}, mas o filtro voltou vazio '
                                        f'(campo Período: "{self._valor(campo) if campo else "?"}")')
                 return 'vazio'
             # tem linhas ("1 - 5 de 5") e nenhum botão de exportar: esta ação não exporta pela tela
