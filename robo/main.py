@@ -57,6 +57,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
+VERSAO_ROBO = '2026-12-03b'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
@@ -329,7 +330,7 @@ def main() -> int:
     ini, fim = periodo_datas(periodo)
     # período personalizado: pede um mês do calendário de cada vez, escolhendo as datas no calendário do Seenc
     blocos = [(f'datas:{a}:{b}', a, b) for a, b in blocos_mensais(ini, fim)] if periodo == 'personalizado' else [(periodo, ini, fim)]
-    log(f'Modo {a.modo} · período {periodo} ({ini} a {fim})' + (f' · só {os.environ["ROBO_ACOES"]}' if os.environ.get('ROBO_ACOES', '').strip() else ''))
+    log(f'Robô versão {VERSAO_ROBO} · Modo {a.modo} · período {periodo} ({ini} a {fim})' + (f' · só {os.environ["ROBO_ACOES"]}' if os.environ.get('ROBO_ACOES', '').strip() else ''))
     erros = 0
     resumo: list[str] = []
 

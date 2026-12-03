@@ -387,7 +387,7 @@ class Seenc:
         tem = lambda d: any(j.lower() in v.lower() for j in jeitos(d))
         if not (tem(ini) and tem(fim)):
             self.foto('calendario_valor')
-            raise RuntimeError(f'O campo Período ficou "{v}", esperado {esp[0]} - {esp[1]}')
+            raise RuntimeError(f'Período no campo: "{v}" (esperado {esp[0]} a {esp[1]}; "Hoje"/"Ontem" também valem)')
         if getattr(self, '_ult_periodo_log', '') != v:
             self._ult_periodo_log = v
             self.log(f'· campo Período do Seenc: "{v}"')
