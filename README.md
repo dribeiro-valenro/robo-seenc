@@ -51,3 +51,12 @@ Depois, rode **completo** com período **ontem** e confira em *Indicadores › D
 - Se uma loja falhar (ex.: senha trocada), as outras continuam.
 - Ação em que o Seenc respondeu "sem registros" para todo mundo fica registrada no portal como **sem movimento** (em vez de "falta"), para você saber que o robô passou por aquele período.
 - O GitHub pausa agendamentos de repositório sem nenhuma alteração por 60 dias: se isso acontecer, é só reativar em Actions.
+
+## Estoque por posição (workflow "Robô Seenc · Estoque", desde 09/12/2026)
+- Substitui a API Weesu para o estoque: Central de relatórios › Estoque › "Estoque alocado por variação e posição" → Gerar relatório
+  → Minhas atividades → Baixar arquivo → substitui o estoque da loja no portal (Gestão - Estoque e Ressuprimento - Cross).
+- Roda sozinho de segunda a sábado por volta das 05:41 e 11:43 (o GitHub pode atrasar até 30 min). Para rodar na hora: Actions › Robô Seenc · Estoque › Run workflow.
+- `estoque_teste` baixa e confere o arquivo sem enviar nada ao portal.
+- Travas: arquivo com menos de 50 linhas com saldo não substitui nada; se os SKUs não baterem com a loja, o portal recusa.
+- Depois do login, o aviso "Novidades do Seenc WMS" (versão nova) é fechado marcando "Não exibir novamente" (vale para os dois robôs).
+- Se falhar, o estoque anterior continua valendo e dá para subir o arquivo à mão em Gestão - Estoque › "⇪ Estoque do Seenc".
