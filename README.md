@@ -52,7 +52,7 @@ Depois, rode **completo** com período **ontem** e confira em *Indicadores › D
 - Ação em que o Seenc respondeu "sem registros" para todo mundo fica registrada no portal como **sem movimento** (em vez de "falta"), para você saber que o robô passou por aquele período.
 - O GitHub pausa agendamentos de repositório sem nenhuma alteração por 60 dias: se isso acontecer, é só reativar em Actions.
 
-## Estoque por posição (workflow "Robô Seenc · Estoque", desde 09/12/2026)
+## Estoque e vendas (workflow "Robô Seenc · Estoque e vendas", desde 09/12/2026)
 - Substitui a API Weesu para o estoque: Central de relatórios › Estoque › "Estoque alocado por variação e posição" → Gerar relatório
   → Minhas atividades → Baixar arquivo → substitui o estoque da loja no portal (Gestão - Estoque e Ressuprimento - Cross).
 - Roda sozinho de segunda a sábado por volta das 05:41 e 11:43 (o GitHub pode atrasar até 30 min). Para rodar na hora: Actions › Robô Seenc · Estoque › Run workflow.
@@ -60,3 +60,11 @@ Depois, rode **completo** com período **ontem** e confira em *Indicadores › D
 - Travas: arquivo com menos de 50 linhas com saldo não substitui nada; se os SKUs não baterem com a loja, o portal recusa.
 - Depois do login, o aviso "Novidades do Seenc WMS" (versão nova) é fechado marcando "Não exibir novamente" (vale para os dois robôs).
 - Se falhar, o estoque anterior continua valendo e dá para subir o arquivo à mão em Gestão - Estoque › "⇪ Estoque do Seenc".
+- Vendas (rodada das 05:41 ou Run workflow com "vendas" marcado): Central de relatórios › Vendas › "Vendas por variação" (mês e ano, só cross)
+  do mês corrente, contando até ontem; nos 3 primeiros dias do mês também o mês anterior fechado. Substitui as vendas do mês no portal
+  (mesmo efeito do "⇪ Vendas do Seenc" do Ressuprimento). Com a API de pedidos parada, a curva do Ressuprimento usa só esse relatório.
+
+## Rodada do ressuprimento (12:41, seg a sáb) — desde 09/12/2026
+- Workflow "Ações de usuários", agendada às 12:41 (ou Run workflow com Ações = parcial): estoque por posição + só Separações de hoje.
+- A curva do Ressuprimento - Cross passou a usar as separações Cross (não mais as vendas), com o parcial de hoje. O operador imprime a lista às 13h.
+- Totalizador vazio ou sem o dia de hoje não tira mais ninguém da coleta: vale o usuarios.csv (bug de 09/12: as rodadas de "hoje" vinham com 0 arquivo).
