@@ -6,7 +6,7 @@ name: Robô Seenc · Estoque e vendas
 on:
   schedule:
     # horários em UTC (= Brasília + 3h) · o GitHub pode atrasar de 5 a 30 min
-    - cron: '41 8 * * 1-6'     # 05:41 seg a sáb: estoque de abertura (antes da separação da manhã)
+    - cron: '41 8 * * 1-5'     # 05:41 seg a sex: estoque de abertura (antes da separação da manhã)
     # (a rodada do meio-dia saiu daqui: às 12:41 o workflow "Ações de usuários" traz estoque + separações de hoje)
   workflow_dispatch:
     inputs:

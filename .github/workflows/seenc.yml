@@ -3,8 +3,8 @@ name: Robô Seenc · Ações de usuários
 on:
   schedule:
     # horários em UTC (= Brasília + 3h) · o GitHub pode atrasar de 5 a 30 min
-    - cron: '37 21 * * *'         # fechamento: todo dia 18:37, todas as ações (a operação vai até 18h no máximo; sábado/domingo sem movimento = só confere e sai)
-    - cron: '41 15 * * 1-6'       # ressuprimento: seg a sáb 12:41 → estoque por posição + Separações de hoje (parcial), para a lista das 13h
+    - cron: '37 21 * * 1-5'       # fechamento: seg a sex 18:37, todas as ações (a operação é só de segunda a sexta, até 18h no máximo)
+    - cron: '41 15 * * 1-5'       # ressuprimento: seg a sex 12:41 → estoque por posição + Separações de hoje (parcial), para a lista das 13h
   workflow_dispatch:
     inputs:
       modo:
@@ -68,7 +68,7 @@ jobs:
         if: env.LIGADA == 'true'
         env:
           MODO: ${{ inputs.modo || 'completo' }}
-          PERIODO: ${{ inputs.periodo || (github.event.schedule == '41 15 * * 1-6' && 'hoje') || vars.PERIODO_AGENDADO || 'hoje' }}
+          PERIODO: ${{ inputs.periodo || (github.event.schedule == '41 15 * * 1-5' && 'hoje') || vars.PERIODO_AGENDADO || 'hoje' }}
           PERIODO_DE: ${{ inputs.de }}
           PERIODO_ATE: ${{ inputs.ate }}
           SEENC_URL_LOGIN: ${{ vars.SEENC_URL_LOGIN }}
@@ -76,8 +76,8 @@ jobs:
           SEENC_URL_ATIVIDADES: ${{ vars.SEENC_URL_ATIVIDADES }}
           ROBO_LOTE: ${{ vars.ROBO_LOTE }}
           # rodada das 12:41 (ressuprimento): só Separações de hoje + estoque; Run workflow "parcial" faz o mesmo
-          ROBO_ACOES: ${{ ((github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-6') || inputs.acoes == 'parcial') && 'Separações' || '' }}
-          ROBO_ESTOQUE: ${{ (github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-6') || inputs.acoes == 'parcial' }}
+          ROBO_ACOES: ${{ ((github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-5') || inputs.acoes == 'parcial') && 'Separações' || '' }}
+          ROBO_ESTOQUE: ${{ (github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-5') || inputs.acoes == 'parcial' }}
           SEENC_URL_ESTOQUE: ${{ vars.SEENC_URL_ESTOQUE }}
           ROBO_LOJAS: ${{ matrix.loja }}
           PORTAL_API_URL: ${{ vars.PORTAL_API_URL }}
