@@ -65,6 +65,11 @@ Depois, rode **completo** com período **ontem** e confira em *Indicadores › D
   (mesmo efeito do "⇪ Vendas do Seenc" do Ressuprimento). Com a API de pedidos parada, a curva do Ressuprimento usa só esse relatório.
 
 ## Rodada do ressuprimento (12:41, seg a sex) — desde 09/12/2026
-- Workflow "Ações de usuários", agendada às 12:41 (ou Run workflow com Ações = parcial): estoque por posição + só Separações de hoje.
+- Workflow "Ações de usuários" disparado pelo Supabase às 12:40 (ou Run workflow com Ações = parcial, ou o botão "Atualizar estoque e separações agora" no Ressuprimento): estoque por posição + só Separações de hoje.
 - A curva do Ressuprimento - Cross passou a usar as separações Cross (não mais as vendas), com o parcial de hoje. O operador imprime a lista às 13h.
 - Totalizador vazio ou sem o dia de hoje não tira mais ninguém da coleta: vale o usuarios.csv (bug de 09/12: as rodadas de "hoje" vinham com 0 arquivo).
+
+## Quem dispara o robô (desde 09/12/2026)
+- O agendamento do GitHub atrasava horas (o fechamento das 18:37 chegou a rodar às 03:04 do dia seguinte e o "hoje" virava o dia errado → 0 arquivo).
+- Agora o pg_cron do Supabase chama a operacoes-api (`/robo/disparar`), que dispara o workflow pela API do GitHub: 05:41 estoque · 12:40 ressuprimento · 18:37 fechamento, seg a sex.
+- Precisa do segredo GITHUB_ROBO_TOKEN no Supabase: token fine-grained só deste repositório, permissão Actions: Read and write. Histórico em `operacoes.robo_disparos`.
