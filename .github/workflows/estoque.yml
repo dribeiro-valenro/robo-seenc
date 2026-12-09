@@ -4,10 +4,8 @@ name: Robô Seenc · Estoque e vendas
 # (Gestão - Estoque e Ressuprimento - Cross). Substitui a API Weesu, desligada para o estoque em 09/12/2026.
 # Na rodada da manhã também baixa o "Vendas por variação" (mês corrente; e o anterior nos 3 primeiros dias) para a curva do Ressuprimento.
 on:
-  schedule:
-    # horários em UTC (= Brasília + 3h) · o GitHub pode atrasar de 5 a 30 min
-    - cron: '41 8 * * 1-5'     # 05:41 seg a sex: estoque de abertura (antes da separação da manhã)
-    # (a rodada do meio-dia saiu daqui: às 12:41 o workflow "Ações de usuários" traz estoque + separações de hoje)
+  # 09/12/2026: sem schedule do GitHub (atrasava horas). Quem dispara na hora certa é o Supabase (pg_cron → operacoes-api → workflow_dispatch):
+  # 05:41 estoque · 12:40 ressuprimento (parcial) · 18:37 fechamento (todas), seg a sex. Também dá para rodar aqui em Run workflow.
   workflow_dispatch:
     inputs:
       modo:
