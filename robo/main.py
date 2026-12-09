@@ -62,7 +62,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-09c'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-09d'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
@@ -241,9 +241,15 @@ def subir(arquivos: list[Path], ini: str, fim: str, loja_fixa: str = '') -> tupl
     loja_padrao = os.environ.get('LOJA_PADRAO', '').strip().upper()
     grupos: dict[tuple[str, str], list[dict]] = {}
     resumo, erros = [], 0
+    from .leitor import eh_estoque, eh_vendas
     for arq in arquivos:
         if eh_totalizador(arq):
             log(f'· {arq.name}: totalizador que chegou atrasado (ignorado)')
+            continue
+        # Minhas atividades é da empresa toda: relatórios de estoque/vendas pedidos por outra rodada ou por alguém do time
+        # aparecem como "novos" junto com os nossos. Não são Ações de usuários: ignora sem contar como erro
+        if eh_estoque(arq) or eh_vendas(arq):
+            log(f'· {arq.name}: relatório de estoque/vendas de outra rodada (ignorado)')
             continue
         try:
             r = ler_relatorio(arq, loja_padrao, loja_fixa)
@@ -319,7 +325,7 @@ def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fi
         if ac in acoes:
             quem.setdefault(ac, set()).update(pessoas)
         else:
-            log(f'⚠ {arq.name}: não reconheci de qual ação é este totalizador')
+            log(f'· {arq.name}: totalizador de outra ação (ignorado)')
     log(f'{loja}: totalizador → ' + ' · '.join(f'{ac}: {len(quem[ac])} pessoa(s)' if ac in quem else f'{ac}: (sem arquivo, vai pelo usuarios.csv)' for ac in acoes))
     return quem
 

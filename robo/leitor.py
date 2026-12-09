@@ -251,3 +251,11 @@ def eh_vendas(caminho: Path) -> bool:
         return 'quantidade vendida' in cab and 'sku' in cab
     except Exception:
         return False
+
+
+def eh_estoque(caminho: Path) -> bool:
+    try:
+        cab = [sem_acento(c) for c in ler_tabela(caminho)[0]]
+        return 'quantidade alocada' in cab and 'posicao' in cab
+    except Exception:
+        return False
