@@ -41,7 +41,7 @@ baixe os artefatos `saida-<LOJA>-N` (um por loja) e mande a pasta `diagnostico` 
 Depois, rode **completo** com período **ontem** e confira em *Indicadores › Dados do Seenc* a carga feita por `robo.seenc`.
 
 ## Dia a dia
-- Roda sozinho todo dia às **18:37** (fechamento, todas as ações, período **Hoje**; o GitHub pode atrasar de 5 a 30 min). Também roda sábado e domingo: sem movimento, o Seenc responde "sem registros" e o robô sai em poucos minutos.
+- Roda sozinho de segunda a sexta às **18:37** (fechamento, todas as ações, período **Hoje**; o GitHub pode atrasar de 5 a 30 min). A operação é só de segunda a sexta: sábado e domingo o robô não roda.
 - **Parcial do meio do dia:** *Run workflow* com Ações = **parcial** (só Separações de hoje). Dá para fazer pelo app do GitHub no celular.
 - **Teste de tempo:** *Run workflow* com modo = **teste**: pede e baixa tudo, mostra no resumo quanto tempo cada loja levou, e não manda nada ao portal.
 - Para mudar o horário, edite a linha `cron` do `.github/workflows/seenc.yml` (em UTC: horário de Brasília + 3h). Para mudar o período do agendamento, crie a Variable `PERIODO_AGENDADO`.
@@ -55,7 +55,7 @@ Depois, rode **completo** com período **ontem** e confira em *Indicadores › D
 ## Estoque e vendas (workflow "Robô Seenc · Estoque e vendas", desde 09/12/2026)
 - Substitui a API Weesu para o estoque: Central de relatórios › Estoque › "Estoque alocado por variação e posição" → Gerar relatório
   → Minhas atividades → Baixar arquivo → substitui o estoque da loja no portal (Gestão - Estoque e Ressuprimento - Cross).
-- Roda sozinho de segunda a sábado por volta das 05:41 e 11:43 (o GitHub pode atrasar até 30 min). Para rodar na hora: Actions › Robô Seenc · Estoque › Run workflow.
+- Roda sozinho de segunda a sexta por volta das 05:41 e 11:43 (o GitHub pode atrasar até 30 min). Para rodar na hora: Actions › Robô Seenc · Estoque › Run workflow.
 - `estoque_teste` baixa e confere o arquivo sem enviar nada ao portal.
 - Travas: arquivo com menos de 50 linhas com saldo não substitui nada; se os SKUs não baterem com a loja, o portal recusa.
 - Depois do login, o aviso "Novidades do Seenc WMS" (versão nova) é fechado marcando "Não exibir novamente" (vale para os dois robôs).
@@ -64,7 +64,7 @@ Depois, rode **completo** com período **ontem** e confira em *Indicadores › D
   do mês corrente, contando até ontem; nos 3 primeiros dias do mês também o mês anterior fechado. Substitui as vendas do mês no portal
   (mesmo efeito do "⇪ Vendas do Seenc" do Ressuprimento). Com a API de pedidos parada, a curva do Ressuprimento usa só esse relatório.
 
-## Rodada do ressuprimento (12:41, seg a sáb) — desde 09/12/2026
+## Rodada do ressuprimento (12:41, seg a sex) — desde 09/12/2026
 - Workflow "Ações de usuários", agendada às 12:41 (ou Run workflow com Ações = parcial): estoque por posição + só Separações de hoje.
 - A curva do Ressuprimento - Cross passou a usar as separações Cross (não mais as vendas), com o parcial de hoje. O operador imprime a lista às 13h.
 - Totalizador vazio ou sem o dia de hoje não tira mais ninguém da coleta: vale o usuarios.csv (bug de 09/12: as rodadas de "hoje" vinham com 0 arquivo).
