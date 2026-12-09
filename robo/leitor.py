@@ -217,3 +217,37 @@ def ler_estoque(caminho: Path) -> list[dict]:
         m = re.search(r'AR(\d+)', pos)
         out.append({'pos': pos, 'sku': g(i_sku).upper(), 'gtin': g(i_gtin), 'qtd': q, 'ar': m.group(1) if m else g(i_ar), 'produto': g(i_prod)})
     return out
+
+
+def ler_vendas(caminho: Path) -> list[dict]:
+    """Relatório "Vendas por variação" (EAN; SKU; Produto; Quantidade vendida; Pedidos), mês e ano, só cross → linhas da carga de vendas do portal."""
+    tab = ler_tabela(caminho)
+    if not tab:
+        raise ValueError('arquivo vazio')
+    cab = [sem_acento(c) for c in tab[0]]
+    def col(*nomes):
+        return next((i for i, c in enumerate(cab) if c in nomes), -1)
+    i_sku, i_q, i_ean, i_prod, i_ped = col('sku'), col('quantidade vendida'), col('ean', 'gtin'), col('produto'), col('pedidos')
+    if min(i_sku, i_q) < 0:
+        raise ValueError(f'não é o "Vendas por variação" (colunas: {", ".join(tab[0][:6])})')
+    def num(v):
+        t = str(v or '').strip().replace('.', '').replace(',', '.')
+        try:
+            return float(t)
+        except ValueError:
+            return 0.0
+    out = []
+    for l in tab[1:]:
+        g = lambda i: str(l[i]).strip() if 0 <= i < len(l) else ''
+        sku, q = g(i_sku).upper(), num(g(i_q))
+        if sku and q > 0:
+            out.append({'sku': sku, 'ean': g(i_ean), 'produto': g(i_prod), 'qtd': q, 'pedidos': num(g(i_ped))})
+    return out
+
+
+def eh_vendas(caminho: Path) -> bool:
+    try:
+        cab = [sem_acento(c) for c in ler_tabela(caminho)[0]]
+        return 'quantidade vendida' in cab and 'sku' in cab
+    except Exception:
+        return False

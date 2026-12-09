@@ -57,3 +57,7 @@ TEXTO_NOVIDADES = r'Novidades do Seenc'
 # → "Relatório solicitado com sucesso" → Minhas atividades → cartão "Estoque alocado por variação e posição - dd/mm/aaaa hh:mm" → Baixar arquivo
 CARTAO_ESTOQUE = 'Estoque alocado por variação e posição'
 CARTAO_ESTOQUE_RX = r'Estoque alocado por varia[cç][aã]o e posi[cç][aã]o'
+
+# Central de relatórios › Vendas › cartão "Vendas por variação" (Mês e ano; só pedidos cross; kits pelos componentes)
+# → Minhas atividades: "Vendas por variação - MM/AAAA" (o cartão só traz a data do pedido, sem hora)
+CARTAO_VENDAS = 'Vendas por variação'

@@ -61,3 +61,12 @@ class Portal:
                                                      'linhas': linhas[i:i + 5000], 'fim': fim})
             sync_id, n = r['sync_id'], n + int(r.get('gravadas', 0))
         return {'sync_id': sync_id, 'gravadas': n}
+
+    def carregar_vendas(self, loja: str, mes: str, dias: int, arquivo: str, linhas: list[dict]) -> dict:
+        """Substitui as vendas do mês (AAAA-MM) da loja (mesma carga do botão "Vendas do Seenc"): a 1ª parte apaga o mês, as seguintes somam."""
+        n, partes = 0, max(1, (len(linhas) + 4999) // 5000)
+        for k in range(partes):
+            r = self._post('/robo/vendas/arquivo', {'cnpj_id': loja, 'mes': mes, 'dias': dias, 'arquivo': arquivo[:120],
+                                                    'linhas': linhas[k * 5000:(k + 1) * 5000], 'inicio': k == 0, 'fim': k == partes - 1})
+            n += int(r.get('gravadas', 0))
+        return {'gravadas': n}

@@ -47,6 +47,7 @@ URLS_PADRAO = {
     'SEENC_URL_EXPEDICAO': 'https://wms.seenc.com.br/app/relatorios/expedicao',
     'SEENC_URL_ESTOQUE': 'https://wms.seenc.com.br/app/relatorios/estoque',
     'SEENC_URL_CENTRAL': 'https://wms.seenc.com.br/app/relatorios',
+    'SEENC_URL_VENDAS': 'https://wms.seenc.com.br/app/relatorios/vendas',
 }
 # trava de segurança: um arquivo de estoque com menos linhas que isso NÃO substitui o estoque do portal (protege contra arquivo vazio/cortado)
 MIN_LINHAS_ESTOQUE = int(os.environ.get('ROBO_MIN_ESTOQUE', '50') or 50)
@@ -61,7 +62,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-09a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-09c'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
@@ -353,6 +354,69 @@ def estoque_loja(s, loja: str, url_est: str, url_central: str, url_ativ: str, mo
     return f'{loja} · estoque: {r["gravadas"]} linhas, {pares:,.0f} pares → estoque do portal substituído ({(time.time() - t0) / 60:.1f} min)'.replace(',', '.'), 0
 
 
+def vendas_loja(s, loja: str, url_vendas: str, url_ativ: str, modo: str) -> tuple[list[str], int]:
+    """Baixa o "Vendas por variação" do mês corrente (e do anterior nos 3 primeiros dias, para fechar o mês) e substitui no portal.
+
+    O relatório é por mês: o portal usa a parte proporcional de cada mês na janela da curva do Ressuprimento.
+    Rodando de manhã cedo, o mês corrente conta até ontem (as vendas da madrugada de hoje entram junto, é pouco).
+    """
+    from calendar import monthrange
+    from . import seletores as SEL
+    from .leitor import ler_vendas, eh_vendas
+    from .navegador import Bloqueio
+    agora = datetime.now(ZoneInfo('America/Sao_Paulo'))
+    hoje_br = agora.strftime('%d/%m/%Y')
+    meses: list[tuple[int, int, int]] = []   # (ano, mês, dias cobertos)
+    if agora.day > 1:
+        meses.append((agora.year, agora.month, agora.day - 1 if agora.hour < 12 else agora.day))
+    if agora.day <= 3:
+        a, m = (agora.year, agora.month - 1) if agora.month > 1 else (agora.year - 1, 12)
+        meses.append((a, m, monthrange(a, m)[1]))
+    msgs, erros = [], 0
+    portal = None if modo == 'teste' else Portal(os.environ.get('PORTAL_API_URL', ''), os.environ.get('PORTAL_ROBO_SECRET', ''), os.environ.get('PORTAL_CHAVE_PUBLICA', ''))
+    for ano, mes, dias in meses:
+        rot = f'{mes:02d}/{ano}'
+        try:
+            s.iniciar_contagem(url_ativ)
+            confirmou = True
+            try:
+                s.solicitar_totalizador(url_vendas, SEL.CARTAO_VENDAS, MESES[mes - 1], ano)
+                s.esperados += 1
+            except Bloqueio:
+                raise
+            except Exception as e:   # o Seenc não gera de novo um relatório igual pedido há pouco: usa o de hoje, se houver
+                confirmou = False
+                s.foto(f'vendas_{mes:02d}')
+                log(f'· {loja} · vendas {rot}: {str(e).splitlines()[0][:160]}. Vou procurar um gerado hoje.')
+            arqs = s.baixar_novas(url_ativ, 1, espera_max_s=600, pasta='vendas') if confirmou else []
+            arq = next((a for a in arqs if eh_vendas(a)), None)
+            if not arq:
+                achados = s.baixar_por_texto(url_ativ, rf'Vendas por varia[cç][aã]o\s*-\s*{mes:02d}/{ano}[\s\S]*{re.escape(hoje_br)}', 900, 'vendas', limite=1)
+                arq = next((a for a in achados if eh_vendas(a)), None)
+            if not arq:
+                msgs.append(f'✗ {loja} · vendas {rot}: o relatório não ficou pronto no Seenc (as vendas do portal continuam as anteriores)')
+                erros += 1
+                continue
+            linhas = ler_vendas(arq)
+            pares = sum(l['qtd'] for l in linhas)
+            if not linhas:
+                msgs.append(f'✗ {loja} · vendas {rot}: o arquivo veio sem vendas. NÃO substituí: confira no Seenc')
+                erros += 1
+                continue
+            if modo == 'teste':
+                msgs.append(f'TESTE {loja} · vendas {rot}: {len(linhas)} SKUs, {pares:,.0f} pares ({dias} dia(s)) lidos de {arq.name} (nada enviado)'.replace(',', '.'))
+                continue
+            r = portal.carregar_vendas(loja, f'{ano}-{mes:02d}', dias, f'robô Seenc · {arq.name}', linhas)
+            msgs.append(f'{loja} · vendas {rot}: {r["gravadas"]} SKUs, {pares:,.0f} pares ({dias} dia(s)) → vendas do mês substituídas no portal'.replace(',', '.'))
+        except Bloqueio:
+            raise
+        except Exception as e:
+            s.foto(f'vendas_falhou_{mes:02d}')
+            msgs.append(f'✗ {loja} · vendas {rot}: {str(e).splitlines()[0][:200]}')
+            erros += 1
+    return msgs, erros
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--modo', default=os.environ.get('MODO', 'completo'), choices=['completo', 'teste', 'diagnostico', 'so_carga', 'estoque', 'estoque_teste'])
@@ -378,8 +442,11 @@ def main() -> int:
         if a.modo in ('completo', 'estoque') and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
             log('· Portal ainda não configurado (PORTAL_API_URL / PORTAL_ROBO_SECRET): nada foi pedido no Seenc. Rode o modo diagnostico.')
             return 0
-        url_login, url_acoes, url_ativ, url_exp, url_est, url_central = (os.environ.get(k, '').strip() or URLS_PADRAO[k] for k in (
-            'SEENC_URL_LOGIN', 'SEENC_URL_ACOES', 'SEENC_URL_ATIVIDADES', 'SEENC_URL_EXPEDICAO', 'SEENC_URL_ESTOQUE', 'SEENC_URL_CENTRAL'))
+        url_login, url_acoes, url_ativ, url_exp, url_est, url_central, url_vendas = (os.environ.get(k, '').strip() or URLS_PADRAO[k] for k in (
+            'SEENC_URL_LOGIN', 'SEENC_URL_ACOES', 'SEENC_URL_ATIVIDADES', 'SEENC_URL_EXPEDICAO', 'SEENC_URL_ESTOQUE', 'SEENC_URL_CENTRAL', 'SEENC_URL_VENDAS'))
+        com_vendas = os.environ.get('ROBO_VENDAS', '').strip().lower() in ('1', 'true', 'sim', 's')
+        # rodada do ressuprimento (12:41): estoque por posição primeiro, depois as separações de hoje
+        com_estoque = os.environ.get('ROBO_ESTOQUE', '').strip().lower() in ('1', 'true', 'sim', 's') and a.modo in ('completo', 'teste')
         lojas = [l.strip().upper() for l in os.environ.get('ROBO_LOJAS', 'DIGOS,CACAL,DROSA').split(',') if l.strip().upper() in LOJAS]
         with sync_playwright() as pw:
             nav = pw.chromium.launch(headless=not a.visivel)
@@ -408,7 +475,26 @@ def main() -> int:
                         log(msg)
                         resumo.append(msg)
                         erros += e
+                        if com_vendas:   # vendas por variação (curva do Ressuprimento): na rodada da manhã ou quando pedido
+                            pausa(2, 4)
+                            msgs, e = vendas_loja(s, loja, url_vendas, url_ativ, 'teste' if a.modo == 'estoque_teste' else 'completo')
+                            for m_ in msgs:
+                                log(m_)
+                            resumo.extend(msgs)
+                            erros += e
                         continue
+                    if com_estoque:
+                        try:
+                            msg, e = estoque_loja(s, loja, url_est, url_central, url_ativ, 'teste' if a.modo == 'teste' else 'completo')
+                        except Bloqueio:
+                            raise
+                        except Exception as ex:
+                            s.foto('estoque_falhou')
+                            msg, e = f'✗ {loja} · estoque: {str(ex).splitlines()[0][:200]} (o estoque do portal continua o anterior)', 1
+                        log(msg)
+                        resumo.append(msg)
+                        erros += e
+                        pausa(2, 4)
                     usuarios_csv = RAIZ / 'config' / 'usuarios.csv'
                     no_seenc: list[str] = []
                     try:   # aviso de gente nova no Seenc que ninguém pôs no usuarios.csv (não é erro: só avisa)
@@ -450,7 +536,16 @@ def main() -> int:
                                 # a avaliação histórica precisa de tudo que tem registro (o N só vale para Inventários, que não tem totalizador)
                                 # essas ações passam a vir do totalizador; se ele é de mais cedo (o Seenc não gerou de novo), soma com o usuarios.csv
                                 velhos = set(getattr(s, 'tot_velhos', []))
-                                pares = [(u, ac) for u, ac in pares if ac not in quem or ac in velhos]
+                                # 09/12: o totalizador do Seenc pode não ter o dia de hoje (ou vir vazio): aí ele NÃO pode tirar ninguém da coleta.
+                                # Ação com 0 pessoa no totalizador, ou período que inclui hoje → o usuarios.csv continua valendo (soma com o totalizador)
+                                hoje_s = datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y-%m-%d')
+                                nao_confia = {ac for ac in quem if not quem[ac] or fim_b >= hoje_s}
+                                pares = [(u, ac) for u, ac in pares if ac not in quem or ac in velhos or ac in nao_confia]
+                                vazios = [ac for ac in quem if not quem[ac]]
+                                if vazios:
+                                    msg = f'⚠ {loja}{rot_b}: o totalizador veio sem ninguém em {", ".join(vazios)}: usei a lista do usuarios.csv'
+                                    log(msg)
+                                    resumo.append(msg)
                                 # todos do totalizador entram, inclusive desligados. A leitura da lista de Usuário pode vir
                                 # incompleta (a lista do Seenc carrega aos poucos), então não serve para cortar ninguém:
                                 # o robô tenta; se o nome não existir no campo Usuário, avisa no resumo (não conta como erro)
