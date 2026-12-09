@@ -1,0 +1,75 @@
+name: Robô Seenc · Estoque
+
+# Baixa o relatório "Estoque alocado por variação e posição" de cada loja e substitui o estoque por endereço da Central
+# (Gestão - Estoque e Ressuprimento - Cross). Substitui a API Weesu, desligada para o estoque em 09/12/2026.
+on:
+  schedule:
+    # horários em UTC (= Brasília + 3h) · o GitHub pode atrasar de 5 a 30 min
+    - cron: '41 8 * * 1-6'     # 05:41 seg a sáb: estoque de abertura (antes da separação da manhã)
+    - cron: '43 14 * * 1-6'    # 11:43 seg a sáb: depois das alocações e do ressuprimento da manhã
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: 'estoque = baixa e substitui o estoque do portal · estoque_teste = só baixa e confere, NÃO envia'
+        type: choice
+        options: [estoque, estoque_teste]
+        default: estoque
+      lojas:
+        description: 'Lojas (separadas por vírgula)'
+        default: 'DIGOS,CACAL,DROSA'
+
+# mesmo grupo do robô de Ações de usuários: os dois usam os mesmos logins do Seenc e não podem rodar ao mesmo tempo
+concurrency:
+  group: robo-seenc
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  estoque:
+    strategy:
+      fail-fast: false
+      matrix:
+        loja: [DIGOS, CACAL, DROSA]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LIGADA: ${{ contains(format(',{0},', inputs.lojas || 'DIGOS,CACAL,DROSA'), format(',{0},', matrix.loja)) }}
+    steps:
+      - if: env.LIGADA == 'true'
+        uses: actions/checkout@v4
+      - if: env.LIGADA == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - if: env.LIGADA == 'true'
+        run: pip install -r requirements.txt
+      - if: env.LIGADA == 'true'
+        run: python -m playwright install --with-deps chromium
+      - name: Baixar o estoque do Seenc e enviar ao portal
+        if: env.LIGADA == 'true'
+        env:
+          MODO: ${{ inputs.modo || 'estoque' }}
+          SEENC_URL_LOGIN: ${{ vars.SEENC_URL_LOGIN }}
+          SEENC_URL_ATIVIDADES: ${{ vars.SEENC_URL_ATIVIDADES }}
+          ROBO_LOJAS: ${{ matrix.loja }}
+          PORTAL_API_URL: ${{ vars.PORTAL_API_URL }}
+          SEENC_USUARIO_DIGOS: ${{ secrets.SEENC_USUARIO_DIGOS }}
+          SEENC_SENHA_DIGOS: ${{ secrets.SEENC_SENHA_DIGOS }}
+          SEENC_USUARIO_CACAL: ${{ secrets.SEENC_USUARIO_CACAL }}
+          SEENC_SENHA_CACAL: ${{ secrets.SEENC_SENHA_CACAL }}
+          SEENC_USUARIO_DROSA: ${{ secrets.SEENC_USUARIO_DROSA }}
+          SEENC_SENHA_DROSA: ${{ secrets.SEENC_SENHA_DROSA }}
+          PORTAL_ROBO_SECRET: ${{ secrets.PORTAL_ROBO_SECRET }}
+          PORTAL_CHAVE_PUBLICA: ${{ secrets.PORTAL_CHAVE_PUBLICA }}
+        run: python -m robo.main
+      - name: Guardar prints e log (3 dias)
+        if: always() && env.LIGADA == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: estoque-${{ matrix.loja }}-${{ github.run_number }}
+          path: saida/
+          retention-days: 3
+          if-no-files-found: ignore
