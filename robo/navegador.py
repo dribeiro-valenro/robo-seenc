@@ -132,6 +132,34 @@ class Seenc:
             raise Bloqueio('O Seenc não aceitou o login' + (f': "{aviso}"' if aviso else ' (nenhuma mensagem na tela)') +
                            f'. Usuário usado: {len(usuario)} caracteres, senha: {len(senha)} caracteres. Veja saida/erros/login_recusado.png')
         self.log('Login ok.')
+        self.fechar_avisos()
+
+    def fechar_avisos(self) -> None:
+        """Fecha o aviso de novidades da versão nova do Seenc (marca "Não exibir novamente"). Nunca derruba o robô."""
+        for _ in range(3):
+            try:
+                pausa(1.0, 2.0)
+                caixa = self._visivel(self.p.get_by_role('checkbox', name=rx(SEL.TEXTO_NAO_EXIBIR)))
+                rotulo = self._visivel(self.p.get_by_text(rx(SEL.TEXTO_NAO_EXIBIR)))
+                titulo = self._visivel(self.p.get_by_text(rx(SEL.TEXTO_NOVIDADES)))
+                if not (caixa or rotulo or titulo):
+                    return
+                if caixa and not caixa.is_checked():
+                    caixa.check(timeout=5000)
+                elif rotulo and not caixa:
+                    self._clicar(rotulo)
+                pausa(0.5, 1.0)
+                fechar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_FECHAR)))
+                if fechar:
+                    self._clicar(fechar)
+                else:
+                    self.p.keyboard.press('Escape')
+                self.log('· aviso de novidades do Seenc fechado ("Não exibir novamente" marcado)')
+                pausa(1.0, 1.5)
+            except Exception as e:   # o aviso é cosmético: se não der para fechar, segue e registra
+                self.foto('aviso_novidades')
+                self.log(f'· não consegui fechar o aviso de novidades ({str(e).splitlines()[0][:100]}): sigo assim mesmo')
+                return
 
     # ---------- campos da tela (Material UI) ----------
     def _visivel(self, loc: Locator) -> Locator | None:
@@ -666,6 +694,88 @@ class Seenc:
         if fechar:
             self._clicar(fechar)
         return cliques
+
+    # ---------- estoque (Central de relatórios › Estoque): retrato do estoque alocado agora, por posição ----------
+    def solicitar_estoque(self, url_est: str, url_central: str) -> bool:
+        """Pede o relatório "Estoque alocado por variação e posição". Devolve True se o Seenc confirmou o pedido."""
+        self.p.goto(url_est, wait_until='domcontentloaded')
+        self._esperar_rede()
+        self.checar_bloqueios()
+        self.fechar_avisos()
+        cartao = self._visivel(self.p.locator(f'xpath=//button[.//*[normalize-space(.)="{SEL.CARTAO_ESTOQUE}"]]'))
+        if not cartao:   # o endereço da página mudou: vai pela Central de relatórios › Estoque
+            self.p.goto(url_central, wait_until='domcontentloaded')
+            self._esperar_rede()
+            grupo = self._visivel(self.p.get_by_role('link', name=rx(r'^\W*Estoque\b'))) or self._visivel(self.p.get_by_text(rx(r'Estoque alocado por varia')))
+            if not grupo:
+                self.foto('estoque_sem_grupo')
+                raise RuntimeError('[Estoque] não achei o grupo "Estoque" na Central de relatórios')
+            self._clicar(grupo)
+            self._esperar_rede()
+            cartao = (self._visivel(self.p.locator(f'xpath=//button[.//*[normalize-space(.)="{SEL.CARTAO_ESTOQUE}"]]'))
+                      or self._visivel(self.p.get_by_text(rx(SEL.CARTAO_ESTOQUE_RX))))
+        if not cartao:
+            self.foto('estoque_sem_cartao')
+            raise RuntimeError(f'[Estoque] não achei o cartão "{SEL.CARTAO_ESTOQUE}"')
+        self._clicar(cartao)
+        pausa(0.8, 1.4)
+        for tentativa in (1, 2):
+            gerar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_GERAR)))
+            if not gerar:
+                if tentativa == 2:
+                    break
+                self.foto('estoque_sem_gerar')
+                raise RuntimeError('[Estoque] não achei o botão "Gerar relatório"')
+            try:
+                gerar.click(timeout=8000)
+            except PwTimeout:
+                self._clicar(gerar)
+            try:
+                self.p.get_by_text(rx(SEL.TEXTO_SUCESSO_TOT)).first.wait_for(timeout=25000)
+                fechar = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_FECHAR)))
+                if fechar:
+                    self._clicar(fechar)
+                return True
+            except PwTimeout:
+                continue
+        aviso = ' '.join(t.strip() for t in self.p.locator('[role="alert"], [role="status"], .MuiSnackbar-root, .MuiAlert-message').all_inner_texts() if t.strip())[:160]
+        self.foto('estoque_sem_confirmacao')
+        self.p.keyboard.press('Escape')
+        self.log('· o Seenc não confirmou o pedido do estoque' + (f' (aviso: "{aviso}")' if aviso else '') + ': vou procurar um gerado há pouco em Minhas atividades')
+        return False
+
+    def baixar_estoque_recente(self, url_ativ: str, desde, espera_max_s: int = 900) -> Path | None:
+        """Baixa o cartão "Estoque alocado por variação e posição" mais novo de Minhas atividades, desde que gerado a partir de `desde`
+        (o título traz dd/mm/aaaa hh:mm). Espera o cartão aparecer e ficar Concluído; um cartão mais velho nunca é usado."""
+        from datetime import datetime
+        fim, visto = time.time() + espera_max_s, ''
+        while time.time() < fim:
+            self.abrir_atividades(url_ativ)
+            for card in self._cards():
+                txt = card.inner_text()
+                if not re.search(SEL.CARTAO_ESTOQUE_RX, txt, re.I):
+                    continue
+                m = re.search(r'(\d{2}/\d{2}/\d{4})\s+(\d{2}:\d{2})', txt)
+                quando = datetime.strptime(f'{m[1]} {m[2]}', '%d/%m/%Y %H:%M') if m else None
+                visto = f'{m[1]} {m[2]}' if m else '?'
+                if not quando or quando < desde:
+                    break   # o nosso ainda não apareceu
+                if re.search(SEL.TEXTO_ERRO, txt, re.I):
+                    raise RuntimeError(f'[Estoque] o Seenc marcou erro na geração: {" ".join(txt.split())[:120]}')
+                bt = card.get_by_role('button', name=SEL.BOTAO_BAIXAR)
+                if re.search(SEL.TEXTO_CONCLUIDO, txt, re.I) and bt.count() and bt.first.is_enabled():
+                    (self.saida / 'estoque').mkdir(parents=True, exist_ok=True)
+                    with self.p.expect_download(timeout=120000) as d:
+                        self._clicar(bt.first)
+                    destino = self.saida / 'estoque' / re.sub(r'[^\w.-]+', '_', d.value.suggested_filename or 'estoque.csv')
+                    d.value.save_as(destino)
+                    self.log(f'· estoque gerado às {visto} baixado: {destino.name}')
+                    return destino
+                break   # o nosso está gerando: espera
+            time.sleep(10)
+        self.foto('estoque_nao_ficou_pronto')
+        self.log(f'· nenhum estoque novo ficou pronto em {espera_max_s // 60} min (o mais novo em Minhas atividades: {visto or "nenhum"})')
+        return None
 
     def acoes_do_seenc(self) -> list[str]:
         """Opções do campo Ação (na tela já aberta)."""

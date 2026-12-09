@@ -45,7 +45,11 @@ URLS_PADRAO = {
     'SEENC_URL_ACOES': 'https://wms.seenc.com.br/app/relatorios/acoes-de-usuarios',
     'SEENC_URL_ATIVIDADES': 'https://wms.seenc.com.br/app/minhas-atividades',
     'SEENC_URL_EXPEDICAO': 'https://wms.seenc.com.br/app/relatorios/expedicao',
+    'SEENC_URL_ESTOQUE': 'https://wms.seenc.com.br/app/relatorios/estoque',
+    'SEENC_URL_CENTRAL': 'https://wms.seenc.com.br/app/relatorios',
 }
+# trava de segurança: um arquivo de estoque com menos linhas que isso NÃO substitui o estoque do portal (protege contra arquivo vazio/cortado)
+MIN_LINHAS_ESTOQUE = int(os.environ.get('ROBO_MIN_ESTOQUE', '50') or 50)
 # pede até N exportações e baixa juntas (cabem na 1ª página de Minhas atividades, 25 cartões). ROBO_LOTE=1 = um por vez.
 LOTE_PEDIDOS = max(1, min(int(os.environ.get('ROBO_LOTE', '10') or 10), 20))
 _log_linhas: list[str] = []
@@ -57,7 +61,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-03b'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-09a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
@@ -319,9 +323,39 @@ def totalizadores(s, url_exp: str, url_ativ: str, acoes: list[str], ini: str, fi
     return quem
 
 
+def estoque_loja(s, loja: str, url_est: str, url_central: str, url_ativ: str, modo: str) -> tuple[str, int]:
+    """Pede o "Estoque alocado por variação e posição", baixa e substitui o estoque da loja no portal. Devolve (resumo, erros)."""
+    from .leitor import ler_estoque
+    t0 = time.time()
+    # o título do cartão em Minhas atividades tem hora sem segundos: aceita o que foi gerado a partir de 2 min antes do pedido
+    desde = (datetime.now(ZoneInfo('America/Sao_Paulo')) - timedelta(minutes=2)).replace(tzinfo=None, second=0, microsecond=0)
+    ok = s.solicitar_estoque(url_est, url_central)
+    if not ok:   # o Seenc pode recusar um relatório igual pedido há pouco: aceita um gerado nos últimos 30 min
+        desde -= timedelta(minutes=28)
+    arq = s.baixar_estoque_recente(url_ativ, desde)
+    if not arq:
+        return f'✗ {loja} · estoque: o relatório não ficou pronto no Seenc a tempo (o estoque do portal continua o anterior)', 1
+    linhas = ler_estoque(arq)
+    pares = sum(l['qtd'] for l in linhas)
+    if len(linhas) < MIN_LINHAS_ESTOQUE:
+        return (f'✗ {loja} · estoque: o arquivo veio com só {len(linhas)} linha(s) com saldo (mínimo {MIN_LINHAS_ESTOQUE}). '
+                f'NÃO substituí o estoque do portal: confira no Seenc'), 1
+    if modo == 'teste':
+        return f'TESTE {loja} · estoque: {len(linhas)} linhas, {pares:,.0f} pares lidos de {arq.name} em {(time.time() - t0) / 60:.1f} min (nada enviado)'.replace(',', '.'), 0
+    portal = Portal(os.environ.get('PORTAL_API_URL', ''), os.environ.get('PORTAL_ROBO_SECRET', ''), os.environ.get('PORTAL_CHAVE_PUBLICA', ''))
+    try:
+        r = portal.carregar_estoque(loja, f'robô Seenc · {arq.name}', linhas)
+    except ErroPortal as e:
+        if 'CONFERIR_LOJA' in str(e):
+            return (f'✗ {loja} · estoque: o portal desconfiou que o arquivo não é desta loja (SKUs muito diferentes do estoque atual). '
+                    f'Confira se o login SEENC_USUARIO_{loja} é mesmo da {loja}. Nada foi substituído.'), 1
+        return f'✗ {loja} · estoque: falha ao enviar ao portal ({e})', 1
+    return f'{loja} · estoque: {r["gravadas"]} linhas, {pares:,.0f} pares → estoque do portal substituído ({(time.time() - t0) / 60:.1f} min)'.replace(',', '.'), 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument('--modo', default=os.environ.get('MODO', 'completo'), choices=['completo', 'teste', 'diagnostico', 'so_carga'])
+    ap.add_argument('--modo', default=os.environ.get('MODO', 'completo'), choices=['completo', 'teste', 'diagnostico', 'so_carga', 'estoque', 'estoque_teste'])
     ap.add_argument('--pasta', default='')
     ap.add_argument('--visivel', action='store_true', help='abre o navegador na tela (para testar no computador)')
     a = ap.parse_args()
@@ -341,10 +375,11 @@ def main() -> int:
     else:
         from playwright.sync_api import sync_playwright
         from .navegador import Bloqueio, DivergeTotalizador, Seenc, SemExportar, UsuarioAusente, pausa
-        if a.modo == 'completo' and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
+        if a.modo in ('completo', 'estoque') and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
             log('· Portal ainda não configurado (PORTAL_API_URL / PORTAL_ROBO_SECRET): nada foi pedido no Seenc. Rode o modo diagnostico.')
             return 0
-        url_login, url_acoes, url_ativ, url_exp = (os.environ.get(k, '').strip() or URLS_PADRAO[k] for k in ('SEENC_URL_LOGIN', 'SEENC_URL_ACOES', 'SEENC_URL_ATIVIDADES', 'SEENC_URL_EXPEDICAO'))
+        url_login, url_acoes, url_ativ, url_exp, url_est, url_central = (os.environ.get(k, '').strip() or URLS_PADRAO[k] for k in (
+            'SEENC_URL_LOGIN', 'SEENC_URL_ACOES', 'SEENC_URL_ATIVIDADES', 'SEENC_URL_EXPEDICAO', 'SEENC_URL_ESTOQUE', 'SEENC_URL_CENTRAL'))
         lojas = [l.strip().upper() for l in os.environ.get('ROBO_LOJAS', 'DIGOS,CACAL,DROSA').split(',') if l.strip().upper() in LOJAS]
         with sync_playwright() as pw:
             nav = pw.chromium.launch(headless=not a.visivel)
@@ -362,6 +397,18 @@ def main() -> int:
                 s = Seenc(ctx.new_page(), saida, log)
                 try:
                     s.login(url_login, usuario, senha)
+                    if a.modo in ('estoque', 'estoque_teste'):   # só o retrato do estoque por posição (workflow "Robô Seenc · Estoque")
+                        try:
+                            msg, e = estoque_loja(s, loja, url_est, url_central, url_ativ, 'teste' if a.modo == 'estoque_teste' else 'completo')
+                        except Bloqueio:
+                            raise
+                        except Exception as ex:
+                            s.foto('estoque_falhou')
+                            msg, e = f'✗ {loja} · estoque: {str(ex).splitlines()[0][:200]} (o estoque do portal continua o anterior)', 1
+                        log(msg)
+                        resumo.append(msg)
+                        erros += e
+                        continue
                     usuarios_csv = RAIZ / 'config' / 'usuarios.csv'
                     no_seenc: list[str] = []
                     try:   # aviso de gente nova no Seenc que ninguém pôs no usuarios.csv (não é erro: só avisa)

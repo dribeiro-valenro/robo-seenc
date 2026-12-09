@@ -47,3 +47,13 @@ TEXTO_TOTAL = r'\d+\s*-\s*\d+\s+de\s+(\d+)'       # paginação "1 - 25 de 705"
 # Central de relatórios › Expedição (totalizadores por operador: uma linha por operador e dia, de todos os usuários)
 BOTAO_GERAR = r'^\W*Gerar relat[oó]rio\W*$'
 TEXTO_SUCESSO_TOT = r'Relat[oó]rio solicitado com sucesso'
+
+# Aviso "Novidades do Seenc WMS" que aparece depois do login quando sai versão nova (gravação de 09/12/2026):
+# marcar "Não exibir novamente" e clicar em "Fechar". Se não aparecer, o robô segue normalmente.
+TEXTO_NAO_EXIBIR = r'N[aã]o exibir novamente'
+TEXTO_NOVIDADES = r'Novidades do Seenc'
+
+# Central de relatórios › Estoque › cartão "Estoque alocado por variação e posição" (Posição atual, sem período) → Gerar relatório
+# → "Relatório solicitado com sucesso" → Minhas atividades → cartão "Estoque alocado por variação e posição - dd/mm/aaaa hh:mm" → Baixar arquivo
+CARTAO_ESTOQUE = 'Estoque alocado por variação e posição'
+CARTAO_ESTOQUE_RX = r'Estoque alocado por varia[cç][aã]o e posi[cç][aã]o'

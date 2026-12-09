@@ -187,3 +187,33 @@ def ler_relatorio(caminho: Path, loja_padrao: str = '', loja_fixa: str = '') -> 
               'quantidade': C['qtd'], 'SKU': C['sku'], 'endereço': C['end']}
     mapa = ' · '.join(f'{k} = "{orig[i]}"' for k, i in usadas.items() if i >= 0)
     return {'tipo': tipo, 'linhas': linhas, 'ignoradas': ignoradas, 'vazio': not linhas, 'mapa': mapa}
+
+
+def ler_estoque(caminho: Path) -> list[dict]:
+    """Relatório "Estoque alocado por variação e posição" (Armazém; Bloco; Rua; Prédio; Andar; Apartamento; Posição; GTIN; SKU;
+    Produto; Produto inativo; Quantidade alocada) → linhas da carga de estoque do portal (mesma leitura do upload manual)."""
+    tab = ler_tabela(caminho)
+    if not tab:
+        raise ValueError('arquivo vazio')
+    cab = [sem_acento(c) for c in tab[0]]
+    def col(*nomes):
+        return next((i for i, c in enumerate(cab) if c in nomes), -1)
+    i_pos, i_sku, i_q = col('posicao', 'endereco', 'path_endereco'), col('sku'), col('quantidade alocada', 'estq_fisico')
+    i_gtin, i_prod, i_ar = col('gtin'), col('produto'), col('armazem')
+    if min(i_pos, i_sku, i_q) < 0:
+        raise ValueError(f'não é o "Estoque alocado por posição" (colunas: {", ".join(tab[0][:8])}…)')
+    def num(v):
+        t = str(v or '').strip().replace('.', '').replace(',', '.')
+        try:
+            return float(t)
+        except ValueError:
+            return 0.0
+    out = []
+    for l in tab[1:]:
+        g = lambda i: str(l[i]).strip() if 0 <= i < len(l) else ''
+        pos, q = g(i_pos).upper(), num(g(i_q))
+        if not pos or q <= 0 or not g(i_sku):
+            continue
+        m = re.search(r'AR(\d+)', pos)
+        out.append({'pos': pos, 'sku': g(i_sku).upper(), 'gtin': g(i_gtin), 'qtd': q, 'ar': m.group(1) if m else g(i_ar), 'produto': g(i_prod)})
+    return out

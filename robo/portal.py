@@ -51,3 +51,13 @@ class Portal:
                 tot[k] += int(r.get(k, 0))
         self._post('/robo/seenc/carga/fim', {'carga_id': c['id']})
         return {'carga_id': c['id'], **tot}
+
+    def carregar_estoque(self, loja: str, arquivo: str, linhas: list[dict]) -> dict:
+        """Substitui o estoque por endereço da loja (mesma carga do botão "Estoque do Seenc"): partes de 5.000 linhas, a última fecha."""
+        sync_id, n = 0, 0
+        for i in range(0, len(linhas), 5000):
+            fim = i + 5000 >= len(linhas)
+            r = self._post('/robo/estoque/arquivo', {'cnpj_id': loja, 'sync_id': sync_id or None, 'arquivo': arquivo[:120],
+                                                     'linhas': linhas[i:i + 5000], 'fim': fim})
+            sync_id, n = r['sync_id'], n + int(r.get('gravadas', 0))
+        return {'sync_id': sync_id, 'gravadas': n}
