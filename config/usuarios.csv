@@ -1,5 +1,5 @@
 loja;usuario;acoes;ativo
-DIGOS;Admin;Todas;N
+DIGOS;Admin;Todas;S
 DIGOS;Administrador;Todas;N
 DIGOS;Ana Carolina;Todas;N
 DIGOS;Arthur Magdaleno;Todas;S
@@ -30,6 +30,7 @@ DIGOS;Vinicius Correa;Todas;S
 DIGOS;Vitor Maciel;Todas;S
 DIGOS;Wesley Almeida;Todas;N
 CACAL;Aquizes Suélen;Todas;N
+CACAL;Admin;Todas;S
 CACAL;Arthur MAgdaleno;Todas;S
 CACAL;David Duarte;Todas;S
 CACAL;Degmar Gomes;Todas;S
@@ -60,6 +61,7 @@ CACAL;Tiago Santos;Conferência para expedição;S
 CACAL;Vinicius Correa;Todas;S
 CACAL;Vitor Maciel;Todas;S
 CACAL;Wesley Almeida;Todas;N
+DROSA;Admin;Todas;S
 DROSA;Arthur Magdaleno;Todas;S
 DROSA;Davi Duarte;Todas;S
 DROSA;Degmar Gomes;Todas;S
