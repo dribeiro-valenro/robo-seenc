@@ -1,12 +1,13 @@
-name: Robô Seenc · Estoque
+name: Robô Seenc · Estoque e vendas
 
 # Baixa o relatório "Estoque alocado por variação e posição" de cada loja e substitui o estoque por endereço da Central
 # (Gestão - Estoque e Ressuprimento - Cross). Substitui a API Weesu, desligada para o estoque em 09/12/2026.
+# Na rodada da manhã também baixa o "Vendas por variação" (mês corrente; e o anterior nos 3 primeiros dias) para a curva do Ressuprimento.
 on:
   schedule:
     # horários em UTC (= Brasília + 3h) · o GitHub pode atrasar de 5 a 30 min
     - cron: '41 8 * * 1-6'     # 05:41 seg a sáb: estoque de abertura (antes da separação da manhã)
-    - cron: '43 14 * * 1-6'    # 11:43 seg a sáb: depois das alocações e do ressuprimento da manhã
+    # (a rodada do meio-dia saiu daqui: às 12:41 o workflow "Ações de usuários" traz estoque + separações de hoje)
   workflow_dispatch:
     inputs:
       modo:
@@ -17,6 +18,10 @@ on:
       lojas:
         description: 'Lojas (separadas por vírgula)'
         default: 'DIGOS,CACAL,DROSA'
+      vendas:
+        description: 'Baixar também o "Vendas por variação" (curva do Ressuprimento)'
+        type: boolean
+        default: false
 
 # mesmo grupo do robô de Ações de usuários: os dois usam os mesmos logins do Seenc e não podem rodar ao mesmo tempo
 concurrency:
@@ -52,6 +57,8 @@ jobs:
         if: env.LIGADA == 'true'
         env:
           MODO: ${{ inputs.modo || 'estoque' }}
+          # 09/12: a curva do Ressuprimento passou a usar as Separações (diárias); o relatório mensal de vendas só sob pedido
+          ROBO_VENDAS: ${{ github.event_name == 'workflow_dispatch' && inputs.vendas }}
           SEENC_URL_LOGIN: ${{ vars.SEENC_URL_LOGIN }}
           SEENC_URL_ATIVIDADES: ${{ vars.SEENC_URL_ATIVIDADES }}
           ROBO_LOJAS: ${{ matrix.loja }}

@@ -4,6 +4,7 @@ on:
   schedule:
     # horários em UTC (= Brasília + 3h) · o GitHub pode atrasar de 5 a 30 min
     - cron: '37 21 * * *'         # fechamento: todo dia 18:37, todas as ações (a operação vai até 18h no máximo; sábado/domingo sem movimento = só confere e sai)
+    - cron: '41 15 * * 1-6'       # ressuprimento: seg a sáb 12:41 → estoque por posição + Separações de hoje (parcial), para a lista das 13h
   workflow_dispatch:
     inputs:
       modo:
@@ -12,7 +13,7 @@ on:
         options: [completo, teste, diagnostico]
         default: completo
       acoes:
-        description: 'Ações (parcial = só Separações)'
+        description: 'Ações (parcial = estoque + só Separações: a rodada do ressuprimento)'
         type: choice
         options: [todas, parcial]
         default: todas
@@ -67,14 +68,17 @@ jobs:
         if: env.LIGADA == 'true'
         env:
           MODO: ${{ inputs.modo || 'completo' }}
-          PERIODO: ${{ inputs.periodo || vars.PERIODO_AGENDADO || 'hoje' }}
+          PERIODO: ${{ inputs.periodo || (github.event.schedule == '41 15 * * 1-6' && 'hoje') || vars.PERIODO_AGENDADO || 'hoje' }}
           PERIODO_DE: ${{ inputs.de }}
           PERIODO_ATE: ${{ inputs.ate }}
           SEENC_URL_LOGIN: ${{ vars.SEENC_URL_LOGIN }}
           SEENC_URL_ACOES: ${{ vars.SEENC_URL_ACOES }}
           SEENC_URL_ATIVIDADES: ${{ vars.SEENC_URL_ATIVIDADES }}
           ROBO_LOTE: ${{ vars.ROBO_LOTE }}
-          ROBO_ACOES: ${{ inputs.acoes == 'parcial' && 'Separações' || '' }}
+          # rodada das 12:41 (ressuprimento): só Separações de hoje + estoque; Run workflow "parcial" faz o mesmo
+          ROBO_ACOES: ${{ ((github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-6') || inputs.acoes == 'parcial') && 'Separações' || '' }}
+          ROBO_ESTOQUE: ${{ (github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-6') || inputs.acoes == 'parcial' }}
+          SEENC_URL_ESTOQUE: ${{ vars.SEENC_URL_ESTOQUE }}
           ROBO_LOJAS: ${{ matrix.loja }}
           PORTAL_API_URL: ${{ vars.PORTAL_API_URL }}
           SEENC_USUARIO_DIGOS: ${{ secrets.SEENC_USUARIO_DIGOS }}
