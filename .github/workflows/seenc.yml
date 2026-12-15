@@ -11,9 +11,9 @@ on:
         options: [completo, teste, diagnostico]
         default: completo
       acoes:
-        description: 'Ações (parcial = estoque + só Separações: a rodada do ressuprimento)'
+        description: 'Ações · todas · parcial = estoque + só Separações (rodada do ressuprimento) · ou uma ação só (ex.: Movimentações, para puxar histórico)'
         type: choice
-        options: [todas, parcial]
+        options: [todas, parcial, Separações, Movimentações, Alocações, Inventários, Conferência para expedição]
         default: todas
       periodo:
         description: 'Período (personalizado = usa os campos De e Até abaixo)'
@@ -74,7 +74,7 @@ jobs:
           SEENC_URL_ATIVIDADES: ${{ vars.SEENC_URL_ATIVIDADES }}
           ROBO_LOTE: ${{ vars.ROBO_LOTE }}
           # rodada das 12:41 (ressuprimento): só Separações de hoje + estoque; Run workflow "parcial" faz o mesmo
-          ROBO_ACOES: ${{ ((github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-5') || inputs.acoes == 'parcial') && 'Separações' || '' }}
+          ROBO_ACOES: ${{ ((github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-5') || inputs.acoes == 'parcial') && 'Separações' || (inputs.acoes != 'todas' && inputs.acoes || '') }}
           ROBO_ESTOQUE: ${{ (github.event_name == 'schedule' && github.event.schedule == '41 15 * * 1-5') || inputs.acoes == 'parcial' }}
           SEENC_URL_ESTOQUE: ${{ vars.SEENC_URL_ESTOQUE }}
           ROBO_LOJAS: ${{ matrix.loja }}
