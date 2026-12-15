@@ -95,7 +95,7 @@ def tipo_pelo_cabecalho(cab: list[str]) -> str:
         (r'separad[oa] por|separacao iniciada', 'separacao'),
         (r'conferid[oa] por|conferencia iniciada', 'conferencia'),
         (r'inventariad[oa] por|inventario|contad[oa] por', 'inventario'),
-        (r'movimentad[oa] por|movimentacao', 'movimentacao'),
+        (r'movimentad[oa] por|movid[oa] por|quantidade movimentada|movimentacao', 'movimentacao'),   # 15/12: "Movido por" / "Movido em"
         (r'alocad[oa] por|guardad[oa] por|enderecad[oa] por|alocacao', 'alocacao'),
         (r'recebid[oa] por|recebimento', 'recebimento'),
         (r'expedid[oa] por|expedicao', 'expedicao'),
@@ -133,7 +133,7 @@ def ler_relatorio(caminho: Path, loja_padrao: str = '', loja_fixa: str = '') -> 
         'op': next((i for i in [achar(r'^contad[oa] por$|^inventariad[oa] por$')] if i >= 0), achar(r'( por|^usuario|^operador|^responsavel|^colaborador)$')), 'pedido': achar(r'^pedido$|^numero do pedido$'),
         'mkt': achar(r'^pedido no marketplace$'), 'venda': achar(r'^data da venda$'), 'status': achar(r'^status|^situacao'),
         'conta': achar(r'^conta'), 'canal': achar(r'^canal$'), 'forma': achar(r'^forma de entrega$'), 'perfil': achar(r'^perfil'),
-        'motivo': achar(r'^motivo'), 'sku': achar(r'sku'), 'gtin': achar(r'gtin|^ean'), 'produto': achar(r'^produto|^descricao'),
+        'motivo': achar(r'^motivo'), 'sku': next((i for i in [achar(r'^sku.*varia')] if i >= 0 and tipo == 'movimentacao'), achar(r'sku')), 'gtin': achar(r'gtin|^ean'), 'produto': achar(r'^produto|^descricao'),
         'qsol': achar(r'^quantidade solicitada|^qtd solicitada'), 'qend': achar(r'quantidade .* no endereco'),
         'end': achar(r'endereco.*origem|^origem|^endereco$|^local$|^posicao$'), 'dest': achar(r'endereco.*destino|^destino'),
     }

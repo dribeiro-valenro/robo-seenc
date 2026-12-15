@@ -32,8 +32,9 @@ RAIZ = Path(__file__).resolve().parent.parent
 SAIDA = RAIZ / 'saida'
 # as ações da lista do Seenc; "Todas" no usuarios.csv vira esta lista
 ACOES_SEENC = ['Separações', 'Movimentações', 'Alocações', 'Inventários', 'Conferência para expedição']
-# o Seenc não tem "Exportar planilha" para Movimentações em Ações de usuários (confirmado em 27/11/2026): fica de fora até existir
-SEM_EXPORTACAO = {'Movimentações'}
+# 27/11/2026: o Seenc não tinha "Exportar planilha" para Movimentações. 15/12/2026: corrigido pelo Seenc, Movimentações entrou na coleta.
+# Ação que voltar a ficar sem exportação entra aqui (o robô pula sem dar erro)
+SEM_EXPORTACAO: set[str] = set()
 # totalizadores (Central de relatórios › Expedição): dizem quem trabalhou em cada dia, de todos os usuários de uma vez.
 # Para essas 3 ações o robô só pede o detalhado de quem aparece lá (não depende do usuarios.csv; quem tem ativo=N continua de fora).
 TIPO_DA_ACAO = {'Separações': 'separacao', 'Alocações': 'alocacao', 'Inventários': 'inventario', 'Conferência para expedição': 'conferencia', 'Movimentações': 'movimentacao'}
@@ -62,7 +63,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-09d'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-15a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
