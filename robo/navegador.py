@@ -43,6 +43,10 @@ class Bloqueio(Exception):
     """Algo que o robô não deve contornar (captcha, 2FA, desafio do Cloudflare, login recusado)."""
 
 
+class LoginRecusado(Bloqueio):
+    """A tela de login continuou lá sem aceitar. Ainda é um Bloqueio (para tudo como antes), mas o login() tenta uma vez mais antes."""
+
+
 def rx(t: str) -> re.Pattern:
     return re.compile(t, re.I)
 
@@ -76,6 +80,17 @@ class Seenc:
 
     # ---------- login ----------
     def login(self, url: str, usuario: str, senha: str) -> None:
+        """Entra no Seenc. Se a tela de login continuar lá sem aceitar (aconteceu na Digos em 18/12: o Seenc demorou e voltou ao normal
+        na rodada seguinte), espera 1 minuto e tenta UMA vez mais. Só uma: se a senha estiver errada de verdade, várias tentativas seguidas
+        podem bloquear o usuário. Captcha, 2FA e Cloudflare não são repetidos (param na hora)."""
+        try:
+            self._login(url, usuario, senha)
+        except LoginRecusado as e:
+            self.log(f'{e} Espero 1 min e tento o login uma última vez.')
+            time.sleep(60)
+            self._login(url, usuario, senha, sufixo_foto='_2')
+
+    def _login(self, url: str, usuario: str, senha: str, sufixo_foto: str = '') -> None:
         usuario, senha = (usuario or '').strip(), (senha or '').strip('\r\n')   # Secret colado com quebra de linha no fim
         if not usuario or not senha:
             raise Bloqueio('Faltam SEENC_USUARIO e/ou SEENC_SENHA nos Secrets do GitHub')
@@ -122,15 +137,15 @@ class Seenc:
             raise Bloqueio('O login do Seenc pediu 2FA. Não vamos contornar.')
         pw = self.p.locator('input[type="password"]')
         if pw.count() and pw.first.is_visible():
-            self.foto('login_recusado')
+            self.foto('login_recusado' + sufixo_foto)
             aviso = ''
             for loc in (self.p.get_by_role('alert'), self.p.locator('.MuiFormHelperText-root, .Mui-error, [class*="error"], [class*="Error"]')):
                 txt = ' '.join(t.strip() for t in loc.all_inner_texts() if t.strip())
                 if txt:
                     aviso = txt[:200]
                     break
-            raise Bloqueio('O Seenc não aceitou o login' + (f': "{aviso}"' if aviso else ' (nenhuma mensagem na tela)') +
-                           f'. Usuário usado: {len(usuario)} caracteres, senha: {len(senha)} caracteres. Veja saida/erros/login_recusado.png')
+            raise LoginRecusado('O Seenc não aceitou o login' + (f': "{aviso}"' if aviso else ' (nenhuma mensagem na tela)') +
+                                f'. Usuário usado: {len(usuario)} caracteres, senha: {len(senha)} caracteres. Veja saida/erros/login_recusado{sufixo_foto}.png')
         self.log('Login ok.')
         self.fechar_avisos()
 
