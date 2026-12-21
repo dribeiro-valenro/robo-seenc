@@ -490,18 +490,9 @@ def main() -> int:
                             resumo.extend(msgs)
                             erros += e
                         continue
-                    if com_estoque:
-                        try:
-                            msg, e = estoque_loja(s, loja, url_est, url_central, url_ativ, 'teste' if a.modo == 'teste' else 'completo')
-                        except Bloqueio:
-                            raise
-                        except Exception as ex:
-                            s.foto('estoque_falhou')
-                            msg, e = f'✗ {loja} · estoque: {str(ex).splitlines()[0][:200]} (o estoque do portal continua o anterior)', 1
-                        log(msg)
-                        resumo.append(msg)
-                        erros += e
-                        pausa(2, 4)
+                    # 21/12: o estoque (ROBO_ESTOQUE) passou para o FIM da loja, depois das ações. Antes vinha primeiro e, nos minutos
+                    # entre o estoque e as separações, o portal via o par já fora do estoque sem saber que o pedido tinha sido separado
+                    # (Vendas a enviar mostrava "sem estoque em nenhuma loja" para pedidos já separados).
                     usuarios_csv = RAIZ / 'config' / 'usuarios.csv'
                     no_seenc: list[str] = []
                     try:   # aviso de gente nova no Seenc que ninguém pôs no usuarios.csv (não é erro: só avisa)
@@ -682,6 +673,18 @@ def main() -> int:
                             msg = f'{loja}{rot_b}: {len(pares)} combinações, {len(arquivos)} arquivo(s), {(time.time() - t0) / 60:.1f} min'
                         log(msg)
                         resumo.append(msg)
+                    if com_estoque:   # por último: o estoque já reflete as separações que acabaram de subir
+                        pausa(2, 4)
+                        try:
+                            msg, e = estoque_loja(s, loja, url_est, url_central, url_ativ, 'teste' if a.modo == 'teste' else 'completo')
+                        except Bloqueio:
+                            raise
+                        except Exception as ex:
+                            s.foto('estoque_falhou')
+                            msg, e = f'✗ {loja} · estoque: {str(ex).splitlines()[0][:200]} (o estoque do portal continua o anterior)', 1
+                        log(msg)
+                        resumo.append(msg)
+                        erros += e
                 except Bloqueio as e:   # para esta loja e segue para a próxima
                     log(f'✗ {loja} PAROU: {e}')
                     s.foto('bloqueio')
