@@ -536,10 +536,15 @@ class Seenc:
         if self.p.url.rstrip('/') == url_ativ.rstrip('/'):
             bt = self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_ATUALIZAR)))
             if bt:
-                bt.click()
-                self._esperar_rede()
-                pausa(1.0, 1.5)
-                return
+                # 21/12: o bt.click() direto esperava 20 s e derrubava o estoque quando algo cobria o botão (aviso de download, lista
+                # ainda carregando). Agora: clique "seguro" e, se nem assim, recarrega a página de Minhas atividades.
+                try:
+                    self._clicar(bt)
+                    self._esperar_rede()
+                    pausa(1.0, 1.5)
+                    return
+                except Exception as e:
+                    self.log(f'· "Atualizar" de Minhas atividades não respondeu ({str(e).splitlines()[0][:80]}): recarrego a página')
         self.p.goto(url_ativ, wait_until='domcontentloaded')
         self._esperar_rede()
         pausa(1.0, 1.5)
