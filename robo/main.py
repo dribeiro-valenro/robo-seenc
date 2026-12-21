@@ -675,13 +675,18 @@ def main() -> int:
                         resumo.append(msg)
                     if com_estoque:   # por último: o estoque já reflete as separações que acabaram de subir
                         pausa(2, 4)
-                        try:
-                            msg, e = estoque_loja(s, loja, url_est, url_central, url_ativ, 'teste' if a.modo == 'teste' else 'completo')
-                        except Bloqueio:
-                            raise
-                        except Exception as ex:
-                            s.foto('estoque_falhou')
-                            msg, e = f'✗ {loja} · estoque: {str(ex).splitlines()[0][:200]} (o estoque do portal continua o anterior)', 1
+                        for tent_est in (1, 2):   # 21/12: uma nova tentativa se a tela falhar (o 2º pedido reaproveita o relatório já gerado)
+                            try:
+                                msg, e = estoque_loja(s, loja, url_est, url_central, url_ativ, 'teste' if a.modo == 'teste' else 'completo')
+                                break
+                            except Bloqueio:
+                                raise
+                            except Exception as ex:
+                                s.foto(f'estoque_falhou_{tent_est}')
+                                msg, e = f'✗ {loja} · estoque: {str(ex).splitlines()[0][:200]} (o estoque do portal continua o anterior)', 1
+                                if tent_est == 1:
+                                    log(f'· {loja} · estoque falhou ({str(ex).splitlines()[0][:100]}): tento mais uma vez')
+                                    pausa(5, 8)
                         log(msg)
                         resumo.append(msg)
                         erros += e
