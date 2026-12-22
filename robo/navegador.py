@@ -805,10 +805,21 @@ class Seenc:
         self.checar_bloqueios()
         self.fechar_avisos()
         dlg = self.p.get_by_role('dialog')
-        try:
-            dlg.first.wait_for(timeout=15000)
-        except PwTimeout:
-            pass
+        exportar = self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first
+        # 22/12: loja com UM armazém só (Cacal, D'Rosa) não mostra o diálogo: o Seenc já abre a lista desse armazém
+        fim = time.time() + 15
+        while time.time() < fim and not self._visivel(dlg):
+            if exportar.count() and exportar.is_enabled(timeout=500):
+                break
+            time.sleep(0.5)
+        if not self._visivel(dlg):
+            if not (exportar.count() and exportar.is_enabled(timeout=3000)):
+                self.foto('enderecos_sem_armazem')
+                raise RuntimeError('[Endereços] nem o diálogo "Selecionar Armazém" nem a lista de endereços apareceram')
+            corpo = self.p.locator('body').inner_text()
+            self.log(f'· sem diálogo de armazém (a loja tem um só)' + ('' if armazem.lower() in corpo.lower() else f'; não vi "{armazem}" na tela, o portal confere pelo AR dos endereços'))
+            self._exportar_todos_enderecos(armazem)
+            return
         campo = (self._visivel(dlg.get_by_label(SEL.ROTULO_ARMAZEM)) or self._visivel(dlg.get_by_role('combobox'))
                  or self._visivel(dlg.get_by_placeholder(SEL.ROTULO_ARMAZEM)) or self._visivel(dlg.locator('input')))
         if not campo:
@@ -829,6 +840,9 @@ class Seenc:
             raise RuntimeError('[Endereços] não achei o botão "Selecionar"')
         self._clicar(sel)
         self._esperar_rede()
+        self._exportar_todos_enderecos(armazem)
+
+    def _exportar_todos_enderecos(self, armazem: str) -> None:
         exportar = self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first
         fim = time.time() + 45
         while not (exportar.count() and exportar.is_enabled(timeout=1000)):   # só habilita quando a lista do armazém carregou
