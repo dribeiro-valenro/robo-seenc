@@ -63,7 +63,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-15a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-22a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
@@ -361,6 +361,29 @@ def estoque_loja(s, loja: str, url_est: str, url_central: str, url_ativ: str, mo
     return f'{loja} · estoque: {r["gravadas"]} linhas, {pares:,.0f} pares → estoque do portal substituído ({(time.time() - t0) / 60:.1f} min)'.replace(',', '.'), 0
 
 
+def enderecos_loja(s, loja: str, url_ativ: str) -> tuple[str, int]:
+    """Exporta os endereços cadastrados do armazém da loja (Digos: Galpão; Cacal e D'Rosa: Padrão), baixa e substitui no portal."""
+    from . import seletores as SEL
+    from .leitor import ler_enderecos
+    t0 = time.time()
+    armazem = SEL.ARMAZEM_LOJA.get(loja, 'Padrão')
+    url_end = os.environ.get('SEENC_URL_ENDERECOS', '').strip() or SEL.URL_ENDERECOS
+    n0 = s.total_atividades(url_ativ)
+    s.exportar_enderecos(url_end, armazem)
+    arq = s.baixar_enderecos(url_ativ, n0)
+    if not arq:
+        return f'✗ {loja} · endereços: a exportação não ficou pronta no Seenc em 10 min (o cadastro do portal continua o anterior)', 1
+    linhas = ler_enderecos(arq)
+    ativos = sum(1 for l in linhas if 'inativ' not in l.get('status', '').lower())
+    portal = Portal(os.environ.get('PORTAL_API_URL', ''), os.environ.get('PORTAL_ROBO_SECRET', ''), os.environ.get('PORTAL_CHAVE_PUBLICA', ''))
+    try:
+        r = portal.carregar_enderecos(loja, f'robô Seenc · {arq.name}', linhas)
+    except ErroPortal as e:
+        return f'✗ {loja} · endereços ({armazem}): {len(linhas)} lidos, mas o portal recusou ({e})', 1
+    return (f'{loja} · endereços ({armazem}): {r["linhas"]} cadastrados, {r["ativos"]} ativos, {r["predios"]} prédios → cadastro do portal substituído '
+            f'({(time.time() - t0) / 60:.1f} min)'), 0
+
+
 def vendas_loja(s, loja: str, url_vendas: str, url_ativ: str, modo: str) -> tuple[list[str], int]:
     """Baixa o "Vendas por variação" do mês corrente (e do anterior nos 3 primeiros dias, para fechar o mês) e substitui no portal.
 
@@ -426,7 +449,7 @@ def vendas_loja(s, loja: str, url_vendas: str, url_ativ: str, modo: str) -> tupl
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument('--modo', default=os.environ.get('MODO', 'completo'), choices=['completo', 'teste', 'diagnostico', 'so_carga', 'estoque', 'estoque_teste'])
+    ap.add_argument('--modo', default=os.environ.get('MODO', 'completo'), choices=['completo', 'teste', 'diagnostico', 'so_carga', 'estoque', 'estoque_teste', 'enderecos'])
     ap.add_argument('--pasta', default='')
     ap.add_argument('--visivel', action='store_true', help='abre o navegador na tela (para testar no computador)')
     a = ap.parse_args()
@@ -446,7 +469,7 @@ def main() -> int:
     else:
         from playwright.sync_api import sync_playwright
         from .navegador import Bloqueio, DivergeTotalizador, Seenc, SemExportar, UsuarioAusente, pausa
-        if a.modo in ('completo', 'estoque') and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
+        if a.modo in ('completo', 'estoque', 'enderecos') and not (os.environ.get('PORTAL_API_URL', '').strip() and os.environ.get('PORTAL_ROBO_SECRET', '').strip()):
             log('· Portal ainda não configurado (PORTAL_API_URL / PORTAL_ROBO_SECRET): nada foi pedido no Seenc. Rode o modo diagnostico.')
             return 0
         url_login, url_acoes, url_ativ, url_exp, url_est, url_central, url_vendas = (os.environ.get(k, '').strip() or URLS_PADRAO[k] for k in (
@@ -471,6 +494,18 @@ def main() -> int:
                 s = Seenc(ctx.new_page(), saida, log)
                 try:
                     s.login(url_login, usuario, senha)
+                    if a.modo == 'enderecos':   # 22/12: Cadastros › Endereços de estoque → base do % de inventário da Gestão - Estoque
+                        try:
+                            msg, e = enderecos_loja(s, loja, url_ativ)
+                        except Bloqueio:
+                            raise
+                        except Exception as ex:
+                            s.foto('enderecos_falhou')
+                            msg, e = f'✗ {loja} · endereços: {str(ex).splitlines()[0][:200]} (o cadastro do portal continua o anterior)', 1
+                        log(msg)
+                        resumo.append(msg)
+                        erros += e
+                        continue
                     if a.modo in ('estoque', 'estoque_teste'):   # só o retrato do estoque por posição (workflow "Robô Seenc · Estoque")
                         try:
                             msg, e = estoque_loja(s, loja, url_est, url_central, url_ativ, 'teste' if a.modo == 'estoque_teste' else 'completo')
