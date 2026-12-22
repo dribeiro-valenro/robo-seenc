@@ -813,6 +813,10 @@ class Seenc:
                 break
             time.sleep(0.5)
         if not self._visivel(dlg):
+            if self.p.get_by_text(re.compile(r'n[aã]o possui permiss[aã]o', re.I)).count():
+                self.foto('enderecos_sem_permissao')
+                raise RuntimeError('[Endereços] o usuário do robô não tem permissão no Seenc para Cadastros › Endereços de estoque '
+                                   '("Você não possui permissão para acessar esta página"): libere o acesso para esse usuário no Seenc')
             if not (exportar.count() and exportar.is_enabled(timeout=3000)):
                 self.foto('enderecos_sem_armazem')
                 raise RuntimeError('[Endereços] nem o diálogo "Selecionar Armazém" nem a lista de endereços apareceram')
