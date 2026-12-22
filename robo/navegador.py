@@ -820,14 +820,29 @@ class Seenc:
             self.log(f'· sem diálogo de armazém (a loja tem um só)' + ('' if armazem.lower() in corpo.lower() else f'; não vi "{armazem}" na tela, o portal confere pelo AR dos endereços'))
             self._exportar_todos_enderecos(armazem)
             return
-        campo = (self._visivel(dlg.get_by_label(SEL.ROTULO_ARMAZEM)) or self._visivel(dlg.get_by_role('combobox'))
-                 or self._visivel(dlg.get_by_placeholder(SEL.ROTULO_ARMAZEM)) or self._visivel(dlg.locator('input')))
+        # 22/12: na Cacal/D'Rosa o campo não foi achado só dentro do "dialog" (o diálogo de novidades fechado pode ficar no DOM e o
+        # do armazém aparecer depois). Procura na página toda, perto do texto "Selecione o campo Armazém", por até 15 s.
+        caixa = self.p.locator('xpath=//*[contains(normalize-space(.), "Selecione o campo Armaz")]/ancestor::*[.//input][1]')
+        campo, fim = None, time.time() + 15
+        while not campo and time.time() < fim:
+            campo = (self._visivel(dlg.get_by_label(SEL.ROTULO_ARMAZEM)) or self._visivel(self.p.get_by_role('combobox', name=rx(SEL.ROTULO_ARMAZEM)))
+                     or self._visivel(self.p.get_by_label(SEL.ROTULO_ARMAZEM, exact=True)) or self._visivel(self.p.get_by_placeholder(SEL.ROTULO_ARMAZEM))
+                     or self._visivel(caixa.locator('input')) or self._visivel(dlg.get_by_role('combobox')) or self._visivel(dlg.locator('input')))
+            if not campo:
+                time.sleep(1)
         if not campo:
             self.foto('enderecos_sem_armazem')
             raise RuntimeError('[Endereços] não achei o campo "Armazém" do diálogo "Selecionar Armazém"')
         self._clicar(campo)
         pausa(0.6, 1.2)
         op = self._opcao(armazem)
+        if not op:   # a lista às vezes abre só com o segundo clique ou demora a carregar
+            pausa(1.0, 1.5)
+            op = self._opcao(armazem)
+            if not op:
+                campo.press('ArrowDown')
+                pausa(0.8, 1.2)
+                op = self._opcao(armazem)
         if not op:
             vistos = self._opcoes_visiveis()
             self.foto('enderecos_sem_opcao')
