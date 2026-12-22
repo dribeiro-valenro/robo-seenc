@@ -70,3 +70,7 @@ class Portal:
                                                     'linhas': linhas[k * 5000:(k + 1) * 5000], 'inicio': k == 0, 'fim': k == partes - 1})
             n += int(r.get('gravadas', 0))
         return {'gravadas': n}
+
+    def carregar_enderecos(self, loja: str, arquivo: str, linhas: list[dict]) -> dict:
+        """Substitui os endereços cadastrados da loja (mesma carga do botão "⇪ Endereços do Seenc" da Gestão - Estoque)."""
+        return self._post('/robo/enderecos/arquivo', {'cnpj_id': loja, 'arquivo': arquivo[:150], 'linhas': linhas})

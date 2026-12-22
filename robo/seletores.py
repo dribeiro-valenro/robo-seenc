@@ -61,3 +61,13 @@ CARTAO_ESTOQUE_RX = r'Estoque alocado por varia[cç][aã]o e posi[cç][aã]o'
 # Central de relatórios › Vendas › cartão "Vendas por variação" (Mês e ano; só pedidos cross; kits pelos componentes)
 # → Minhas atividades: "Vendas por variação - MM/AAAA" (o cartão só traz a data do pedido, sem hora)
 CARTAO_VENDAS = 'Vendas por variação'
+
+# Cadastros › Endereços › Endereços de estoque (gravação de 22/12/2026): a tela abre com o diálogo "Selecionar Armazém"
+# (campo Armazém → opção → "Selecionar"); depois "Exportar planilha" → "Todos os registros" → "Exportar todos os registros"
+# → Minhas atividades: cartão "Exportação de endereços de estoque" (só a data, sem hora) → Baixar arquivo
+URL_ENDERECOS = 'https://wms.seenc.com.br/app/cadastro/armazens/0/enderecos'
+ROTULO_ARMAZEM = 'Armazém'
+BOTAO_SELECIONAR = r'^\W*Selecionar\W*$'
+CARTAO_ENDERECOS_RX = r'Exporta[cç][aã]o de endere[cç]os de estoque'
+# armazém de cada loja (22/12, Douglas): só a Digos usa o "Galpão"; Cacal e D'Rosa, o "Padrão". Vai mudar junto com o Seenc: ajustar aqui.
+ARMAZEM_LOJA = {'DIGOS': 'Galpão', 'CACAL': 'Padrão', 'DROSA': 'Padrão'}

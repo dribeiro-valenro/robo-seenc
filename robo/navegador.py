@@ -797,6 +797,90 @@ class Seenc:
         self.log(f'· nenhum estoque novo ficou pronto em {espera_max_s // 60} min (o mais novo em Minhas atividades: {visto or "nenhum"})')
         return None
 
+    # ---------- Cadastros › Endereços de estoque (22/12/2026) ----------
+    def exportar_enderecos(self, url_end: str, armazem: str) -> None:
+        """Abre Endereços de estoque, escolhe o armazém no diálogo e pede "Exportar todos os registros"."""
+        self.p.goto(url_end, wait_until='domcontentloaded')
+        self._esperar_rede()
+        self.checar_bloqueios()
+        self.fechar_avisos()
+        dlg = self.p.get_by_role('dialog')
+        try:
+            dlg.first.wait_for(timeout=15000)
+        except PwTimeout:
+            pass
+        campo = (self._visivel(dlg.get_by_label(SEL.ROTULO_ARMAZEM)) or self._visivel(dlg.get_by_role('combobox'))
+                 or self._visivel(dlg.get_by_placeholder(SEL.ROTULO_ARMAZEM)) or self._visivel(dlg.locator('input')))
+        if not campo:
+            self.foto('enderecos_sem_armazem')
+            raise RuntimeError('[Endereços] não achei o campo "Armazém" do diálogo "Selecionar Armazém"')
+        self._clicar(campo)
+        pausa(0.6, 1.2)
+        op = self._opcao(armazem)
+        if not op:
+            vistos = self._opcoes_visiveis()
+            self.foto('enderecos_sem_opcao')
+            raise RuntimeError(f'[Endereços] o armazém "{armazem}" não está na lista' + (f' (a lista mostrou: {", ".join(vistos[:6])})' if vistos else ''))
+        self._clicar(op)
+        pausa(0.5, 1.0)
+        sel = self._visivel(dlg.get_by_role('button', name=rx(SEL.BOTAO_SELECIONAR))) or self._visivel(self.p.get_by_role('button', name=rx(SEL.BOTAO_SELECIONAR)))
+        if not sel:
+            self.foto('enderecos_sem_selecionar')
+            raise RuntimeError('[Endereços] não achei o botão "Selecionar"')
+        self._clicar(sel)
+        self._esperar_rede()
+        exportar = self.p.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR)).first
+        fim = time.time() + 45
+        while not (exportar.count() and exportar.is_enabled(timeout=1000)):   # só habilita quando a lista do armazém carregou
+            if time.time() > fim:
+                self.foto('enderecos_sem_exportar')
+                raise RuntimeError('[Endereços] "Exportar planilha" não habilitou em 45 s (a lista do armazém não carregou?)')
+            time.sleep(1)
+        m = re.search(SEL.TEXTO_TOTAL, self.p.locator('body').inner_text())
+        self.log(f'· armazém {armazem}: {m.group(1) if m else "?"} endereço(s) na tela')
+        pausa(0.8, 1.5)
+        self._clicar(exportar)
+        pausa(0.8, 1.5)
+        dlg = self.p.get_by_role('dialog')
+        todos = dlg.get_by_label(rx(SEL.OPCAO_TODOS))
+        self._clicar(todos.first if todos.count() else dlg.get_by_text(rx(SEL.OPCAO_TODOS)).first)
+        pausa(0.5, 1.0)
+        self._clicar(dlg.get_by_role('button', name=rx(SEL.BOTAO_EXPORTAR_TODOS)).first)
+        try:
+            self.p.get_by_text(rx(SEL.TEXTO_SUCESSO)).first.wait_for(timeout=30000)
+        except PwTimeout:
+            self.foto('enderecos_sem_confirmacao')
+            raise RuntimeError('[Endereços] o Seenc não confirmou a exportação ("Exportação solicitada com sucesso" não apareceu)')
+        fechar = self._visivel(self.p.get_by_role('dialog').get_by_role('button', name=rx(SEL.BOTAO_FECHAR)))
+        if fechar:
+            self._clicar(fechar)
+
+    def baixar_enderecos(self, url_ativ: str, n0: int, espera_max_s: int = 600) -> Path | None:
+        """Espera surgir em Minhas atividades um cartão NOVO (total > n0) "Exportação de endereços de estoque", Concluído, e baixa.
+        O cartão só traz a data: o que garante que é o nosso é a contagem de atividades antes do pedido."""
+        fim = time.time() + espera_max_s
+        while time.time() < fim:
+            total = self.total_atividades(url_ativ)
+            novos = self._cards()[:max(0, total - n0)]
+            for card in novos:
+                txt = card.inner_text()
+                if not re.search(SEL.CARTAO_ENDERECOS_RX, txt, re.I):
+                    continue
+                if re.search(SEL.TEXTO_ERRO, txt, re.I):
+                    raise RuntimeError(f'[Endereços] o Seenc marcou erro na exportação: {" ".join(txt.split())[:120]}')
+                bt = card.get_by_role('button', name=SEL.BOTAO_BAIXAR)
+                if re.search(SEL.TEXTO_CONCLUIDO, txt, re.I) and bt.count() and bt.first.is_enabled():
+                    (self.saida / 'enderecos').mkdir(parents=True, exist_ok=True)
+                    with self.p.expect_download(timeout=120000) as d:
+                        self._clicar(bt.first)
+                    destino = self.saida / 'enderecos' / re.sub(r'[^\w.-]+', '_', d.value.suggested_filename or 'enderecos.csv')
+                    d.value.save_as(destino)
+                    return destino
+                break   # o nosso ainda está gerando
+            time.sleep(8)
+        self.foto('enderecos_nao_ficou_pronto')
+        return None
+
     def acoes_do_seenc(self) -> list[str]:
         """Opções do campo Ação (na tela já aberta)."""
         campo = self._campo(SEL.ROTULO_ACAO)

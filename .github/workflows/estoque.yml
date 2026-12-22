@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: 'estoque = baixa e substitui o estoque do portal · estoque_teste = só baixa e confere, NÃO envia'
+        description: 'estoque = baixa e substitui o estoque do portal · estoque_teste = só baixa e confere, NÃO envia · enderecos = endereços cadastrados (Cadastros › Endereços de estoque)'
         type: choice
-        options: [estoque, estoque_teste]
+        options: [estoque, estoque_teste, enderecos]
         default: estoque
       lojas:
         description: 'Lojas (separadas por vírgula)'

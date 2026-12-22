@@ -219,6 +219,38 @@ def ler_estoque(caminho: Path) -> list[dict]:
     return out
 
 
+def ler_enderecos(caminho: Path) -> list[dict]:
+    """Exportação de Cadastros › Endereços de estoque (Endereço; Tipo; Armazém; Status; Bloco; Rua; Prédio; Andar; Apartamento; …;
+    Permite separação; SKUs alocados; Unidades alocadas; Criado por…). Devolve só o endereço e as características dele:
+    as colunas de quem criou / imprimiu / alterou (nomes de pessoas) não saem daqui."""
+    tab = ler_tabela(caminho)
+    if not tab:
+        raise ValueError('arquivo vazio')
+    cab = [sem_acento(c) for c in tab[0]]
+    def col(nome):
+        return cab.index(nome) if nome in cab else -1
+    C = {'endereco': col('endereco'), 'tipo': col('tipo'), 'armazem': col('armazem'), 'status': col('status'), 'bloco': col('bloco'),
+         'rua': col('rua'), 'predio': col('predio'), 'andar': col('andar'), 'apto': col('apartamento'), 'permite_sep': col('permite separacao'),
+         'skus': col('skus alocados'), 'unidades': col('unidades alocadas')}
+    if C['endereco'] < 0 or C['status'] < 0:
+        raise ValueError(f'não é a exportação de Endereços de estoque (colunas: {", ".join(tab[0][:6])}…)')
+    out = []
+    for l in tab[1:]:
+        g = lambda i: str(l[i]).strip() if 0 <= i < len(l) else ''
+        if not g(C['endereco']):
+            continue
+        out.append({k: g(i) for k, i in C.items()})
+    return out
+
+
+def eh_enderecos(caminho: Path) -> bool:
+    try:
+        cab = [sem_acento(c) for c in (ler_tabela(caminho) or [[]])[0]]
+    except Exception:
+        return False
+    return 'endereco' in cab and 'status' in cab and 'permite separacao' in cab
+
+
 def ler_vendas(caminho: Path) -> list[dict]:
     """Relatório "Vendas por variação" (EAN; SKU; Produto; Quantidade vendida; Pedidos), mês e ano, só cross → linhas da carga de vendas do portal."""
     tab = ler_tabela(caminho)
