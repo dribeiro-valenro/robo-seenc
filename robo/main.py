@@ -63,7 +63,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-22c'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-22d'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
