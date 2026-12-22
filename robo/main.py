@@ -63,7 +63,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-22a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-22b'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
@@ -340,8 +340,12 @@ def estoque_loja(s, loja: str, url_est: str, url_central: str, url_ativ: str, mo
     ok = s.solicitar_estoque(url_est, url_central)
     if not ok:   # o Seenc pode recusar um relatório igual pedido há pouco: aceita um gerado nos últimos 30 min
         desde -= timedelta(minutes=28)
-    arq = s.baixar_estoque_recente(url_ativ, desde)
+    # 22/12: com o pedido recusado, o relatório novo não vem: antes o robô esperava 15 min à toa (rodada de 21 min). Agora 3 min.
+    arq = s.baixar_estoque_recente(url_ativ, desde, espera_max_s=900 if ok else 180)
     if not arq:
+        if not ok:
+            return (f'✗ {loja} · estoque: o Seenc não aceitou o pedido do relatório (sem "Relatório solicitado com sucesso") e não há um gerado '
+                    f'nos últimos 30 min. O estoque do portal continua o anterior: tente de novo mais tarde ou suba o arquivo do Seenc'), 1
         return f'✗ {loja} · estoque: o relatório não ficou pronto no Seenc a tempo (o estoque do portal continua o anterior)', 1
     linhas = ler_estoque(arq)
     pares = sum(l['qtd'] for l in linhas)
