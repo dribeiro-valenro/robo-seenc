@@ -63,7 +63,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-22d'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-27a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
@@ -366,7 +366,7 @@ def estoque_loja(s, loja: str, url_est: str, url_central: str, url_ativ: str, mo
 
 
 def enderecos_loja(s, loja: str, url_ativ: str) -> tuple[str, int]:
-    """Exporta os endereços cadastrados do armazém da loja (Digos: Galpão; Cacal e D'Rosa: Padrão), baixa e substitui no portal."""
+    """Exporta os endereços cadastrados do armazém da loja (as 3 lojas: Padrão, desde 27/12), baixa e substitui no portal."""
     from . import seletores as SEL
     from .leitor import ler_enderecos
     t0 = time.time()

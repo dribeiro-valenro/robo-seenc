@@ -69,5 +69,5 @@ URL_ENDERECOS = 'https://wms.seenc.com.br/app/cadastro/armazens/0/enderecos'
 ROTULO_ARMAZEM = 'Armazém'
 BOTAO_SELECIONAR = r'^\W*Selecionar\W*$'
 CARTAO_ENDERECOS_RX = r'Exporta[cç][aã]o de endere[cç]os de estoque'
-# armazém de cada loja (22/12, Douglas): só a Digos usa o "Galpão"; Cacal e D'Rosa, o "Padrão". Vai mudar junto com o Seenc: ajustar aqui.
-ARMAZEM_LOJA = {'DIGOS': 'Galpão', 'CACAL': 'Padrão', 'DROSA': 'Padrão'}
+# armazém de cada loja: desde 27/12 (Douglas) as 3 lojas usam o "Padrão" (o "Galpão" da Digos foi renomeado). Mudou de novo? Ajustar aqui.
+ARMAZEM_LOJA = {'DIGOS': 'Padrão', 'CACAL': 'Padrão', 'DROSA': 'Padrão'}
