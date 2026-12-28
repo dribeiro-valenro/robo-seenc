@@ -15,7 +15,8 @@ ROTULO_USUARIO = 'Usuário'        # Autocomplete: digita o nome e escolhe na li
 ROTULO_ACAO = 'Ação'              # Select: abre a lista e escolhe (Separações, Movimentações, Alocações, Inventários, Conferência para expedição)
 ROTULO_PERIODO = 'Período'        # campo só leitura: abre o painel com os períodos prontos + calendário
 BOTAO_CONFIRMAR_PERIODO = r'^\W*Confirmar\W*$'
-BOTAO_FILTRAR = r'^\W*Filtrar\W*$'
+# 28/12: o Seenc trocou o "Filtrar" por "Atualizar" (os filtros passaram a valer sozinhos; o botão recarrega a lista)
+BOTAO_FILTRAR = r'^\W*(Filtrar|Atualizar)\W*$'
 TEXTO_VAZIO = r'nenhum[a]? .{0,40}encontrad|n[aã]o h[aá] registros|\b0\s*-\s*0 de 0\b'
 BOTAO_EXPORTAR = r'^\W*Exportar planilha\W*$'
 OPCAO_TODOS = r'Todos os registros'

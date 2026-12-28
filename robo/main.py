@@ -63,7 +63,7 @@ def log(msg: str) -> None:
     _log_linhas.append(linha)
 
 
-VERSAO_ROBO = '2026-12-27a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
+VERSAO_ROBO = '2026-12-28a'   # aparece na 1ª linha do log: confirma que o GitHub está rodando os arquivos novos
 LIMITE_SEENC_DIAS = int(os.environ.get('ROBO_LIMITE_DIAS', '180'))   # janela de consulta do Seenc (erro "limite de 180 dias")
 
 
@@ -537,7 +537,7 @@ def main() -> int:
                     try:   # aviso de gente nova no Seenc que ninguém pôs no usuarios.csv (não é erro: só avisa)
                         no_seenc = s.usuarios_do_seenc(url_acoes)
                         conhecidos = nomes_cadastrados(usuarios_csv, loja)
-                        novos = [n for n in no_seenc if n.lower() not in conhecidos]
+                        novos = [n for n in no_seenc if n.lower() not in conhecidos and n.strip().lower() != 'todos']   # 28/12: "Todos" é opção nova do filtro, não pessoa
                         if a.modo == 'diagnostico':
                             (saida / 'usuarios_no_seenc.txt').write_text('\n'.join(no_seenc), encoding='utf-8')
                             log(f'{loja}: {len(no_seenc)} nome(s) na lista de Usuário do Seenc → saida/{loja.lower()}/usuarios_no_seenc.txt')
